@@ -47,25 +47,21 @@
 #include "mecari/pron_converter/pron_aligner_data.h"
 #include "mecari/pron_type.h"
 #include "mecari/proto_util.h"
-#include "mecari/xz_decompress.h"
+#include "mecari/xz_decompress_file.h"
 
 namespace mecari::io {
 
 absl::Status ReadTextOrXzFileLines(absl::string_view path,
                                    std::function<void(absl::string_view)> fn) {
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(path));
   if (absl::EndsWith(path, ".xz")) {
     std::string contents;
-    {
-      std::string compressed;
-      RET_CHECK(input->ReadAll(&compressed));
-      ABSL_RETURN_IF_ERROR(XzDecompress(compressed, &contents));
-    }
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(path, contents));
     for (const absl::string_view input_line : absl::StrSplit(contents, '\n')) {
       fn(input_line);
     }
   } else {
+    ABSL_ASSIGN_OR_RETURN(auto input,
+                          filesystem::NewReadableFileAsStatusOr(path));
     std::string line;
     while (input->ReadLine(&line)) fn(line);
   }
@@ -74,19 +70,15 @@ absl::Status ReadTextOrXzFileLines(absl::string_view path,
 
 absl::Status ReadTextOrXzFileLinesWithStatus(
     absl::string_view path, std::function<absl::Status(absl::string_view)> fn) {
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(path));
   if (absl::EndsWith(path, ".xz")) {
     std::string contents;
-    {
-      std::string compressed;
-      RET_CHECK(input->ReadAll(&compressed));
-      ABSL_RETURN_IF_ERROR(XzDecompress(compressed, &contents));
-    }
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(path, contents));
     for (const absl::string_view input_line : absl::StrSplit(contents, '\n')) {
       ABSL_RETURN_IF_ERROR(fn(input_line));
     }
   } else {
+    ABSL_ASSIGN_OR_RETURN(auto input,
+                          filesystem::NewReadableFileAsStatusOr(path));
     std::string line;
     while (input->ReadLine(&line)) ABSL_RETURN_IF_ERROR(fn(line));
   }

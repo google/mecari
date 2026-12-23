@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,18 @@ class ReadableFile {
 
   virtual bool ReadAll(std::string* contents) = 0;
   virtual bool ReadAll(std::vector<std::uint8_t>* contents) = 0;
+
+  // Reads up to `max_bytes` bytes into `buf`. Returns the number of bytes read
+  // (0 on EOF), or an error status.
+  virtual absl::StatusOr<std::size_t> Read(std::uint8_t* buf,
+                                           std::size_t max_bytes) = 0;
+
+  // Returns the total byte size of the file if seekable and known.
+  virtual std::optional<std::size_t> Size() { return std::nullopt; }
+
+  // Seeks to an absolute byte offset from the start of the file. Returns false
+  // if seeking is unsupported or fails.
+  virtual bool Seek(std::size_t offset) { return false; }
 };
 
 class WritableFile {

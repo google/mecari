@@ -30,7 +30,6 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
-#include "absl/types/source_location.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/vector.h"
@@ -39,7 +38,7 @@
 #include "gloop/util/status/ret_check.h"
 #include "mecari/filesystem.h"
 #include "mecari/mecab_mozc/transition_matrix.lite.fbs.h"
-#include "mecari/xz_decompress.h"
+#include "mecari/xz_decompress_file.h"
 
 namespace mecari {
 
@@ -190,14 +189,8 @@ BuildTransitionMatrixFromMeCabFiles(absl::string_view matrix_def_file,
   Matrix matrix;
   if (absl::EndsWith(matrix_def_file, ".bin.xz")) {
     std::string matrix_bin_data;
-    {
-      std::string compressed;
-      ABSL_ASSIGN_OR_RETURN(
-          auto file, filesystem::NewReadableFileAsStatusOr(matrix_def_file,
-                                                           /*is_binary=*/true));
-      RET_CHECK(file->ReadAll(&compressed));
-      CHECK_OK(::mecari::XzDecompress(compressed, &matrix_bin_data));
-    }
+    ABSL_RETURN_IF_ERROR(
+        ::mecari::XzDecompressFile(matrix_def_file, matrix_bin_data));
     ABSL_ASSIGN_OR_RETURN(matrix,
                           LoadMatrixBin(std::move(matrix_bin_data), fbb));
   } else if (absl::EndsWith(matrix_def_file, ".bin")) {

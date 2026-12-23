@@ -56,11 +56,15 @@ local_path_override(
 )
 
 # Avoid duplicate compilation of ICU common/*.cpp and ucln_in.cpp when linking
-# @icu//icu4c/source/i18n:collation under ASan.
+# @icu//icu4c/source/i18n:collation under ASan, and allow overriding the ICU
+# .dat file shipped in runfiles via --@icu//icu4c/source/common:icu_data.
 single_version_override(
     module_name = "icu",
     patch_strip = 1,
-    patches = ["//ci:icu_asan_odr.patch"],
+    patches = [
+        "//ci:icu_asan_odr.patch",
+        "//ci:icu_data_override.patch",
+    ],
     version = "78.2.bcr.3",
 )
 

@@ -116,20 +116,22 @@ declare interface WasmPronCompareOptions {
   isSemiotic: boolean;
 }
 
-declare interface WasmStreamingXzDecompressor extends EmbindHandle {
-  feedChunkPtr(ptr: number, len: number): WasmStatus;
+declare interface WasmAlignedByteBuffer extends EmbindHandle {
+  reserve(minCapacity: number): boolean;
+  appendChunkPtr(ptr: number, len: number): boolean;
+  size(): number;
 }
 
-declare interface WasmStreamingXzDecompressorConstructor {
-  new (): WasmStreamingXzDecompressor;
+declare interface WasmAlignedByteBufferConstructor {
+  new (): WasmAlignedByteBuffer;
 }
 
 declare interface WasmMecariEngine extends EmbindHandle {
-  loadModelFromDecompressor(
+  loadModelFromBuffer(
     modelId: string,
-    decompressor: WasmStreamingXzDecompressor,
+    buffer: WasmAlignedByteBuffer,
   ): WasmStatus;
-  loadPronAlignerBytesPtr(ptr: number, len: number): WasmStatus;
+  loadPronAlignerFromBuffer(buffer: WasmAlignedByteBuffer): WasmStatus;
   hasModel(modelId: string): boolean;
   hasPronAligner(): boolean;
   analyze(modelId: string, rawInput: string): WasmStatusOr<WasmAnalysisResult>;
@@ -163,7 +165,7 @@ declare interface MecariWasmModule {
   AllocBuffer(size: number): number;
   FreeBuffer(ptr: number): void;
   PronCompareMode: WasmPronCompareModeEnum;
-  StreamingXzDecompressor: WasmStreamingXzDecompressorConstructor;
+  AlignedByteBuffer: WasmAlignedByteBufferConstructor;
   MecariWebDemoEngine: WasmMecariEngineConstructor;
 }
 
@@ -179,32 +181,32 @@ interface ModelSpec {
 const MODELS: readonly ModelSpec[] = [
   {
     id: 'mecari_readings',
-    filename: 'mecari_readings.bin.xz',
+    filename: 'mecari_readings.bin',
     label: 'Readings',
     description: 'Readings, e.g. 東京 → とうきょう',
   },
   {
     id: 'mecari_readings_pitch',
-    filename: 'mecari_readings_pitch.bin.xz',
+    filename: 'mecari_readings_pitch.bin',
     label: 'Readings + Pitch',
     description: 'Readings with pitch accent, e.g. 東京都 → とうきょ↓うと',
   },
   {
     id: 'mecari_prons',
-    filename: 'mecari_prons.bin.xz',
+    filename: 'mecari_prons.bin',
     label: 'Pronunciations',
     description: 'Pronunciations, e.g. 東京 → とーきょー',
   },
   {
     id: 'mecari_prons_pitch',
-    filename: 'mecari_prons_pitch.bin.xz',
+    filename: 'mecari_prons_pitch.bin',
     label: 'Pronunciations + Pitch',
     description:
       'Pronunciations with pitch accent, e.g. 東京都 → とーきょ↓ーと',
   },
   {
     id: 'mecari_tenji',
-    filename: 'mecari_tenji.bin.xz',
+    filename: 'mecari_tenji.bin',
     label: 'Tenji',
     description: 'Kana for Japanese Braille (点字) conversion',
   },
@@ -212,7 +214,9 @@ const MODELS: readonly ModelSpec[] = [
 
 const DEFAULT_MODEL_ID = 'mecari_readings';
 const PRON_ALIGNER_FILENAME = 'mecari_pron_aligner.bin';
-const MODEL_CACHE_NAME = 'mecari-models-v1';
+const MODELS_VERSION_FILENAME = 'version.json';
+const MODEL_CACHE_PREFIX = 'mecari-models-';
+const MODEL_CACHE_NAME = `${MODEL_CACHE_PREFIX}v2`;
 const HEAD_TIMEOUT_MS = 3000;
 const CACHED_GET_TIMEOUT_MS = 5000;
 const HEAD_CACHE_TTL_MS = 30_000;
@@ -257,12 +261,35 @@ function resolveModelAssetUrl(filename: string): string {
   return new URL(`models/${filename}`, window.location.href).href;
 }
 
+let modelCacheCleanupStarted = false;
+
 async function openModelCache(): Promise<Cache | null> {
   if (typeof window === 'undefined' || !('caches' in window)) {
     return null;
   }
   try {
-    return await window.caches.open(MODEL_CACHE_NAME);
+    const cacheStorage = window.caches;
+    if (!cacheStorage) {
+      return null;
+    }
+    if (!modelCacheCleanupStarted) {
+      modelCacheCleanupStarted = true;
+      void cacheStorage
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter(
+                (key) =>
+                  key.startsWith(MODEL_CACHE_PREFIX) &&
+                  key !== MODEL_CACHE_NAME,
+              )
+              .map((key) => cacheStorage.delete(key)),
+          ),
+        )
+        .catch(() => {});
+    }
+    return await cacheStorage.open(MODEL_CACHE_NAME);
   } catch {
     return null;
   }
@@ -567,6 +594,27 @@ async function openAssetResponse(
   return {response, fromCache: false, cacheDone};
 }
 
+async function fetchModelsVersionLabel(): Promise<string | null> {
+  try {
+    const {response, cacheDone} = await openAssetResponse(
+      MODELS_VERSION_FILENAME,
+    );
+    const parsed: unknown = await response.json();
+    await cacheDone;
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null;
+    }
+    const raw = (parsed as Record<string, unknown>)['version'];
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 function registerServiceWorker(): void {
   if (!window.isSecureContext || !('serviceWorker' in navigator)) {
     return;
@@ -611,22 +659,84 @@ function setupTooltipAnchor(anchor: HTMLElement): void {
   });
 }
 
-function withWasmBytes<T>(
+const CHUNK_SCRATCH_BYTES = 256 * 1024;
+const MAX_RESERVE_HINT_BYTES = 128 * 1024 * 1024;
+
+function parseReserveHintBytes(response: Response): number {
+  const contentLengthHeader = response.headers.get('Content-Length');
+  if (contentLengthHeader === null || contentLengthHeader.trim() === '') {
+    return 0;
+  }
+  const parsed = Number(contentLengthHeader);
+  if (
+    !Number.isInteger(parsed) ||
+    parsed <= 0 ||
+    parsed > MAX_RESERVE_HINT_BYTES
+  ) {
+    return 0;
+  }
+  return parsed;
+}
+
+async function readResponseToAlignedBuffer(
   wasmModule: MecariWasmModule,
-  bytes: Uint8Array,
-  fn: (ptr: number, len: number) => T,
-): T {
-  const ptr = wasmModule.AllocBuffer(bytes.byteLength);
-  if (!ptr) {
+  response: Response,
+  label: string,
+  progress: ProgressPresenter,
+  fromCache = false,
+  signal?: AbortSignal,
+): Promise<WasmAlignedByteBuffer> {
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => {});
+    throw createAbortError();
+  }
+  const scratchPtr = wasmModule.AllocBuffer(CHUNK_SCRATCH_BYTES);
+  if (!scratchPtr) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(
-      `Out of WebAssembly memory allocating ${bytes.byteLength} bytes.`,
+      `Out of WebAssembly memory allocating ${CHUNK_SCRATCH_BYTES} bytes.`,
     );
   }
+  let buffer: WasmAlignedByteBuffer | null = null;
+  let keepBuffer = false;
+  let bodyConsumed = false;
   try {
-    wasmModule.HEAPU8.set(bytes, ptr);
-    return fn(ptr, bytes.byteLength);
+    buffer = new wasmModule.AlignedByteBuffer();
+    const activeBuffer = buffer;
+    const hint = parseReserveHintBytes(response);
+    if (hint > 0) {
+      activeBuffer.reserve(hint);
+    }
+    bodyConsumed = true;
+    await readResponseWithProgress(
+      response,
+      label,
+      progress,
+      (chunk) => {
+        for (let off = 0; off < chunk.byteLength; off += CHUNK_SCRATCH_BYTES) {
+          const end = Math.min(off + CHUNK_SCRATCH_BYTES, chunk.byteLength);
+          const slice = chunk.subarray(off, end);
+          wasmModule.HEAPU8.set(slice, scratchPtr);
+          if (!activeBuffer.appendChunkPtr(scratchPtr, slice.byteLength)) {
+            throw new Error(
+              `Out of WebAssembly memory while loading ${label}.`,
+            );
+          }
+        }
+      },
+      fromCache,
+      signal,
+    );
+    keepBuffer = true;
+    return activeBuffer;
   } finally {
-    wasmModule.FreeBuffer(ptr);
+    wasmModule.FreeBuffer(scratchPtr);
+    if (!keepBuffer && buffer !== null) {
+      buffer.delete();
+    }
+    if (!bodyConsumed) {
+      await response.body?.cancel().catch(() => {});
+    }
   }
 }
 
@@ -1347,9 +1457,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   const loadingStatusText = document.getElementById(
     'loading-status-text',
   ) as HTMLElement;
+  const modelsVersionBadge = document.getElementById(
+    'models-version-badge',
+  ) as HTMLElement;
   const activeModelBadge = document.getElementById(
     'active-model-badge',
   ) as HTMLElement;
+
+  const updateModelsVersionBadge = (version: string | null): void => {
+    if (version !== null && version.length > 0) {
+      modelsVersionBadge.textContent = version;
+      modelsVersionBadge.title = `Models version: ${version}`;
+      modelsVersionBadge.classList.remove('mecari-hidden');
+    } else {
+      modelsVersionBadge.textContent = '';
+      modelsVersionBadge.title = '';
+      modelsVersionBadge.classList.add('mecari-hidden');
+    }
+  };
 
   const errorBanner = document.getElementById('error-banner') as HTMLElement;
   const rubySection = document.getElementById('ruby-section') as HTMLElement;
@@ -1680,38 +1805,29 @@ document.addEventListener('DOMContentLoaded', async () => {
       },
     };
     pronAlignerLoadPromise = (async () => {
+      let buffer: WasmAlignedByteBuffer | null = null;
       try {
         const {
           response: resp,
           fromCache,
           cacheDone,
         } = await openAssetResponse(PRON_ALIGNER_FILENAME);
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        await readResponseWithProgress(
+        buffer = await readResponseToAlignedBuffer(
+          wasm,
           resp,
           PRON_ALIGNER_FILENAME,
           alignerProgress,
-          (chunk) => {
-            chunks.push(chunk);
-            total += chunk.byteLength;
-          },
           fromCache,
         );
         await cacheDone;
-        const combined = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-          combined.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-        withWasmBytes(wasm, combined, (ptr, len) => {
-          checkWasmStatus(
-            eng.loadPronAlignerBytesPtr(ptr, len),
-            `Loading ${PRON_ALIGNER_FILENAME}`,
-          );
-        });
+        checkWasmStatus(
+          eng.loadPronAlignerFromBuffer(buffer),
+          `Loading ${PRON_ALIGNER_FILENAME}`,
+        );
       } finally {
+        if (buffer !== null) {
+          buffer.delete();
+        }
         pronAlignerLoadPromise = null;
       }
     })();
@@ -1736,7 +1852,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const scopedProgress = createModelProgress(spec.id, signal);
     scopedProgress.show(`Loading ${spec.label}…`, null);
     const loadPromise = (async () => {
-      let decompressor: WasmStreamingXzDecompressor | null = null;
+      let buffer: WasmAlignedByteBuffer | null = null;
       try {
         const {
           response: resp,
@@ -1747,20 +1863,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           await resp.body?.cancel().catch(() => {});
           throw createAbortError();
         }
-        decompressor = new wasm.StreamingXzDecompressor();
-        const activeDecompressor = decompressor;
-        await readResponseWithProgress(
+        buffer = await readResponseToAlignedBuffer(
+          wasm,
           resp,
           spec.filename,
           scopedProgress,
-          (chunk) => {
-            withWasmBytes(wasm, chunk, (ptr, len) => {
-              checkWasmStatus(
-                activeDecompressor.feedChunkPtr(ptr, len),
-                `Decompressing ${spec.filename}`,
-              );
-            });
-          },
           fromCache,
           signal,
         );
@@ -1794,15 +1901,15 @@ document.addEventListener('DOMContentLoaded', async () => {
           throw createAbortError();
         }
         checkWasmStatus(
-          eng.loadModelFromDecompressor(spec.id, activeDecompressor),
+          eng.loadModelFromBuffer(spec.id, buffer),
           `Initializing ${spec.filename}`,
         );
       } finally {
         if (activeModelLoad?.controller === controller) {
           activeModelLoad = null;
         }
-        if (decompressor !== null) {
-          decompressor.delete();
+        if (buffer !== null) {
+          buffer.delete();
         }
       }
     })();
@@ -2175,6 +2282,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   try {
     progress.show('Loading Mecari WebAssembly runtime…', null);
+    void fetchModelsVersionLabel().then((version) => {
+      if (version !== null) {
+        updateModelsVersionBadge(version);
+      }
+    });
     const [loadedWasm, probeResult] = await Promise.all([
       loadMecariWasm(),
       probeAvailableModels(),
@@ -2238,6 +2350,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     window.addEventListener('online', () => {
       refreshAvailableModelPills(true);
+      const selectedId = getSelectedModelId(form);
+      if (
+        modelsVersionBadge.textContent === '' ||
+        !engine?.hasModel(selectedId)
+      ) {
+        void fetchModelsVersionLabel().then((version) => {
+          if (version !== null) {
+            updateModelsVersionBadge(version);
+          }
+        });
+      }
     });
     window.addEventListener('offline', () => {
       refreshAvailableModelPills(false);

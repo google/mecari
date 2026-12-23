@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "mecari/bazel/icu_wasm_data_builder.h"
+#include "mecari/bazel/icu_data_builder.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -98,7 +98,7 @@ std::string MakeSyntheticDat(
   return header + toc_and_data;
 }
 
-TEST(IcuWasmDataBuilderTest, FiltersSortsAnd16ByteAlignsEntries) {
+TEST(IcuDataBuilderTest, FiltersSortsAnd16ByteAlignsEntries) {
   const std::string input_dat = MakeSyntheticDat({
       {"icudt78l/coll/ja.res", "ignored-collation"},
       {"icudt78l/translit/root.res", "translit-root-payload"},
@@ -136,7 +136,7 @@ TEST(IcuWasmDataBuilderTest, FiltersSortsAnd16ByteAlignsEntries) {
             "nfkc-payload");
 }
 
-TEST(IcuWasmDataBuilderTest, RejectsInvalidOrEmptyInputs) {
+TEST(IcuDataBuilderTest, RejectsInvalidOrEmptyInputs) {
   EXPECT_THAT(BuildFilteredIcuCommonData({}),
               StatusIs(absl::StatusCode::kInvalidArgument));
 
@@ -148,8 +148,8 @@ TEST(IcuWasmDataBuilderTest, RejectsInvalidOrEmptyInputs) {
               StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
-TEST(IcuWasmDataBuilderTest, CompressesXzAndFormatsCppInc) {
-  const std::string raw = "Mecari ICU WASM test payload 1234567890";
+TEST(IcuDataBuilderTest, CompressesXzAndFormatsCppInc) {
+  const std::string raw = "Mecari ICU data test payload 1234567890";
   ABSL_ASSERT_OK_AND_ASSIGN(const std::string xz, CompressIcuDataXz(raw));
 
   std::string decoded(raw.size() + 64, '\0');

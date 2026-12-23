@@ -17,14 +17,34 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
-#include "gloop/util/status/status.h"
 
 namespace mecari {
+
+// Size in bytes of an XZ stream footer.
+inline constexpr std::size_t kXzStreamFooterSize = 12;
+
+// Callback supplying up to `max_bytes` of compressed input into `buf`.
+// Returns the number of bytes written (0 signals EOF), or an error status.
+using XzReadChunkFn = absl::FunctionRef<absl::StatusOr<std::size_t>(
+    std::uint8_t* buf, std::size_t max_bytes)>;
+
+// Best-effort parser for a 12-byte XZ stream footer returning the byte size of
+// the preceding XZ index block, or std::nullopt if malformed.
+std::optional<std::size_t> TryGetXzIndexSizeFromFooter(
+    absl::string_view footer);
+
+// Best-effort parser for an XZ stream index block returning the uncompressed
+// byte size (capped to avoid unbounded pre-allocation on corrupt inputs).
+std::optional<std::size_t> TryGetXzUncompressedSizeFromIndex(
+    absl::string_view index_bytes);
 
 absl::Status XzDecompress(absl::string_view compressed,
                           std::string* decompressed,
@@ -33,6 +53,16 @@ absl::Status XzDecompress(absl::string_view compressed,
 absl::Status XzDecompress(absl::string_view compressed,
                           std::vector<std::uint8_t>* decompressed,
                           std::size_t buffer_size = 64 * 1024);
+
+absl::Status XzDecompressStream(
+    XzReadChunkFn read_chunk, std::string& decompressed,
+    std::optional<std::size_t> expected_uncompressed_size = std::nullopt,
+    std::size_t buffer_size = 64 * 1024);
+
+absl::Status XzDecompressStream(
+    XzReadChunkFn read_chunk, std::vector<std::uint8_t>& decompressed,
+    std::optional<std::size_t> expected_uncompressed_size = std::nullopt,
+    std::size_t buffer_size = 64 * 1024);
 
 }  // namespace mecari
 

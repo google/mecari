@@ -15,6 +15,8 @@
 #include "mecari/filesystem.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,6 +68,115 @@ TEST(FilesystemTest, DefaultFilesystemTest) {
     EXPECT_TRUE(input->ReadAll(&buf));
     EXPECT_EQ(buf, absl::StrJoin(kData, "\n") + "\n");
   }
+}
+
+TEST(FilesystemTest, ReadAllHandlesEmptyBinaryAndPartialReads) {
+  const std::string empty_path = absl::StrCat(::testing::TempDir(), "/empty");
+  ABSL_ASSERT_OK(filesystem::SetContents(empty_path, "", /*is_binary=*/true));
+  {
+    auto input = filesystem::NewReadableFile(empty_path, /*is_binary=*/true);
+    std::string buf = "stale";
+    EXPECT_TRUE(input->ReadAll(&buf));
+    EXPECT_TRUE(buf.empty());
+  }
+
+  const std::string bin_path = absl::StrCat(::testing::TempDir(), "/binary");
+  std::string payload(128 * 1024, '\0');
+  for (std::size_t i = 0; i < payload.size(); ++i) {
+    payload[i] = static_cast<char>(i & 0xff);
+  }
+  ABSL_ASSERT_OK(
+      filesystem::SetContents(bin_path, payload, /*is_binary=*/true));
+  {
+    auto input = filesystem::NewReadableFile(bin_path, /*is_binary=*/true);
+    std::string buf;
+    EXPECT_TRUE(input->ReadAll(&buf));
+    EXPECT_EQ(buf, payload);
+  }
+  {
+    auto input = filesystem::NewReadableFile(bin_path, /*is_binary=*/true);
+    std::vector<std::uint8_t> bytes;
+    EXPECT_TRUE(input->ReadAll(&bytes));
+    EXPECT_EQ(bytes.size(), payload.size());
+    EXPECT_EQ(std::string(bytes.begin(), bytes.end()), payload);
+  }
+
+  const std::string lines_path = absl::StrCat(::testing::TempDir(), "/lines");
+  ABSL_ASSERT_OK(filesystem::SetContents(lines_path, "first\nsecond\nthird\n"));
+  {
+    auto input = filesystem::NewReadableFile(lines_path);
+    std::string first_line;
+    EXPECT_TRUE(input->ReadLine(&first_line));
+    EXPECT_EQ(first_line, "first");
+    std::string rest;
+    EXPECT_TRUE(input->ReadAll(&rest));
+    EXPECT_EQ(rest, "second\nthird\n");
+  }
+}
+
+TEST(FilesystemTest, ReadSizeAndSeek) {
+  const std::string path = absl::StrCat(::testing::TempDir(), "/seek_read.bin");
+  const std::string payload = "0123456789abcdef";
+  ABSL_ASSERT_OK(filesystem::SetContents(path, payload, /*is_binary=*/true));
+
+  auto verify = [&](filesystem::ReadableFile& file) {
+    EXPECT_EQ(file.Size(), payload.size());
+    std::uint8_t buf[5];
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t n1, file.Read(buf, sizeof(buf)));
+    EXPECT_EQ(n1, 5u);
+    EXPECT_EQ(std::string(reinterpret_cast<char*>(buf), n1), "01234");
+
+    EXPECT_TRUE(file.Seek(10));
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t n2, file.Read(buf, sizeof(buf)));
+    EXPECT_EQ(n2, 5u);
+    EXPECT_EQ(std::string(reinterpret_cast<char*>(buf), n2), "abcde");
+
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t n3, file.Read(buf, sizeof(buf)));
+    EXPECT_EQ(n3, 1u);
+    EXPECT_EQ(buf[0], 'f');
+
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t eof, file.Read(buf, sizeof(buf)));
+    EXPECT_EQ(eof, 0u);
+
+    // Seeking back to start after EOF works cleanly.
+    EXPECT_TRUE(file.Seek(0));
+    EXPECT_EQ(file.Size(), payload.size());
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t zero_read, file.Read(buf, 0));
+    EXPECT_EQ(zero_read, 0u);
+    ABSL_ASSERT_OK_AND_ASSIGN(std::size_t n4, file.Read(buf, 3));
+    EXPECT_EQ(n4, 3u);
+    EXPECT_EQ(std::string(reinterpret_cast<char*>(buf), n4), "012");
+  };
+
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto disk_file,
+      filesystem::NewReadableFileAsStatusOr(path, /*is_binary=*/true));
+  verify(*disk_file);
+
+  auto str_file = filesystem::ReadableFileFromString(payload);
+  verify(*str_file);
+  EXPECT_FALSE(str_file->Seek(payload.size() + 1));
+
+  // Missing file reports error status on Read() and returns false on ReadAll().
+  auto missing_file = filesystem::NewReadableFile(
+      absl::StrCat(::testing::TempDir(), "/definitely_missing_file.bin"),
+      /*is_binary=*/true);
+  EXPECT_FALSE(missing_file->status().ok());
+  std::uint8_t tmp[4];
+  EXPECT_FALSE(missing_file->Read(tmp, sizeof(tmp)).ok());
+  std::string missing_str;
+  EXPECT_FALSE(missing_file->ReadAll(&missing_str));
+  std::vector<std::uint8_t> missing_vec;
+  EXPECT_FALSE(missing_file->ReadAll(&missing_vec));
+
+  // Opening a directory must fail cleanly without allocating or aborting.
+  auto dir_file =
+      filesystem::NewReadableFile(::testing::TempDir(), /*is_binary=*/true);
+  EXPECT_FALSE(dir_file->status().ok());
+  EXPECT_EQ(dir_file->Size(), std::nullopt);
+  EXPECT_FALSE(dir_file->Read(tmp, sizeof(tmp)).ok());
+  EXPECT_FALSE(dir_file->ReadAll(&missing_str));
+  EXPECT_FALSE(dir_file->ReadAll(&missing_vec));
 }
 
 TEST(FilesystemTest, SetGetContentsTest) {

@@ -24,6 +24,12 @@ common --repo_env=DO_NOT_TRACK=1
 # requiring a system python3 in PATH.
 build --@rules_python//python/config_settings:bootstrap_impl=script
 
+# Ship the stripped ~1.3 MiB ICU .dat slice in runfiles instead of the full
+# 31.6 MiB icudt*.dat archive. Pass
+# --@icu//icu4c/source/common:icu_data=@icu//icu4c/source/common:full_icu_dat
+# when running tools that need stripped ICU data (such as break iterators).
+build --@icu//icu4c/source/common:icu_data=//mecari/bazel:mecari_icu_dat
+
 # Group GCC/Clang-driver flags under `gcc_like` and activate via platform
 # config so non-GCC-driver toolchains can provide their own flags cleanly.
 common --enable_platform_specific_config

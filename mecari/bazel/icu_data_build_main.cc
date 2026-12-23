@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Builds an XZ-compressed C++ byte-array `.inc` header containing the subset
-// of ICU common data (`CmnD`) required by Mecari in WebAssembly builds.
+// Builds either an XZ-compressed C++ byte-array `.inc` header (for WASM) or a
+// raw uncompressed filtered ICU common data (`CmnD`) `.dat` archive containing
+// the subset of ICU data required by Mecari.
 
 #include <cstddef>
 #include <fstream>
@@ -27,11 +28,14 @@
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
-#include "mecari/bazel/icu_wasm_data_builder.h"
+#include "mecari/bazel/icu_data_builder.h"
 
-ABSL_FLAG(std::string, output, "", "Output .inc file path.");
+ABSL_FLAG(std::string, output, "", "Output file path.");
 ABSL_FLAG(std::string, symbol_name, "kEmbeddedIcuDataXz",
-          "C++ byte array identifier to emit.");
+          "C++ byte array identifier to emit when --raw_dat is false.");
+ABSL_FLAG(bool, raw_dat, false,
+          "When true, write the uncompressed filtered ICU .dat archive "
+          "directly instead of an XZ-compressed C++ byte-array header.");
 
 int main(int argc, char** argv) {
   std::vector<char*> positional = absl::ParseCommandLine(argc, argv);
@@ -56,16 +60,20 @@ int main(int argc, char** argv) {
       mecari::bazel_internal::BuildFilteredIcuCommonData(blobs);
   QCHECK_OK(filtered_dat.status());
 
-  const absl::StatusOr<std::string> compressed_xz =
-      mecari::bazel_internal::CompressIcuDataXz(*filtered_dat);
-  QCHECK_OK(compressed_xz.status());
-
-  const std::string inc_text = mecari::bazel_internal::FormatCppByteArrayInc(
-      absl::GetFlag(FLAGS_symbol_name), *compressed_xz);
+  std::string out_bytes;
+  if (absl::GetFlag(FLAGS_raw_dat)) {
+    out_bytes = *filtered_dat;
+  } else {
+    const absl::StatusOr<std::string> compressed_xz =
+        mecari::bazel_internal::CompressIcuDataXz(*filtered_dat);
+    QCHECK_OK(compressed_xz.status());
+    out_bytes = mecari::bazel_internal::FormatCppByteArrayInc(
+        absl::GetFlag(FLAGS_symbol_name), *compressed_xz);
+  }
 
   std::ofstream out(output, std::ios::binary | std::ios::trunc);
   QCHECK(out.good()) << "Failed to open output file: " << output;
-  out.write(inc_text.data(), static_cast<std::streamsize>(inc_text.size()));
+  out.write(out_bytes.data(), static_cast<std::streamsize>(out_bytes.size()));
   QCHECK(out.good()) << "Failed writing output file: " << output;
   return 0;
 }

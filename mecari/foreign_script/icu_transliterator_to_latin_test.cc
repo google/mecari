@@ -80,6 +80,8 @@ absl::StatusOr<std::vector<std::string>> ToRomaji(absl::string_view input) {
 
 TEST(IcuTransliteratorToLatinTest, FromHanToEn) {
   EXPECT_THAT(ToEn("键盘"), IsOkAndHolds(ElementsAre("jian", "pan")));
+  EXPECT_THAT(ToEn("你好"), IsOkAndHolds(ElementsAre("ni", "hao")));
+  EXPECT_THAT(ToEn("们书龘"), IsOkAndHolds(ElementsAre("men", "shu", "da")));
 }
 
 TEST(IcuTransliteratorToLatinTest, FromGreekToEn) {

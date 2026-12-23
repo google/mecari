@@ -21,7 +21,7 @@ load(
     "@subako_nlp//subako_nlp/bazel:ts.bzl",
     "ts_library",
 )
-load("//mecari/bazel:icu_wasm_data.bzl", "build_icu_wasm_data")
+load("//mecari/bazel:icu_data.bzl", "build_icu_wasm_data")
 
 package(
     default_applicable_licenses = ["//mecari:license"],
@@ -130,7 +130,7 @@ cc_test(
 build_icu_wasm_data(
     name = "mecari_icu_wasm_data",
     out = "mecari_icu_wasm_data.h",
-    icu_deps = ["@icu//icu4c/source/common:platform"],
+    icu_deps = ["@icu//icu4c/source/common:full_icu_dat"],
 )
 
 cc_library(
@@ -144,9 +144,8 @@ cc_library(
         "-DMECARI_EMBED_WASM_ICU_DATA=1",
     ],
     deps = [
-        ":mecari_web_demo_core",
+        "//mecari:xz_decompress",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings:string_view",
         "@icu//icu4c/source/common:platform",
     ],
@@ -158,6 +157,8 @@ cc_test(
     copts = [
         "-DMECARI_EMBED_WASM_ICU_DATA=1",
     ],
+    data = ["@icu//icu4c/source/common:full_icu_dat"],
+    env = {"FULL_ICU_DAT": "$(rootpath @icu//icu4c/source/common:full_icu_dat)"},
     deps = [
         ":mecari_web_demo_core",
         ":wasm_icu_init",
@@ -181,7 +182,7 @@ cc_binary(
         "-sMODULARIZE=1",
         "-sEXPORT_NAME=loadMecariWasm",
         "-sEMBIND_STD_STRING_IS_UTF8=1",
-        "-sINITIAL_MEMORY=67108864",
+        "-sINITIAL_MEMORY=16777216",
         "-sALLOW_MEMORY_GROWTH=1",
         "-sEXPORTED_RUNTIME_METHODS=HEAPU8",
     ],

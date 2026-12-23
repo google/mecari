@@ -7,16 +7,16 @@ pitch-accent predictor — compiled with Emscripten and bundled with TypeScript 
 
 ## Features
 
--   **5 selectable Tokyo Standard Japanese (標準語) models** dynamically loaded and
-    decompressed in the browser:
-    -   `mecari_readings.bin.xz` (**default**) — traditional hiragana furigana
+-   **5 selectable Tokyo Standard Japanese (標準語) models** dynamically loaded in
+    the browser:
+    -   `mecari_readings.bin` (**default**) — traditional hiragana furigana
         readings
-    -   `mecari_readings_pitch.bin.xz` — traditional furigana readings +
+    -   `mecari_readings_pitch.bin` — traditional furigana readings +
         pitch-accent phrase boundary and downstep prediction
-    -   `mecari_prons.bin.xz` — spoken hiragana pronunciations for TTS
-    -   `mecari_prons_pitch.bin.xz` — spoken pronunciations + pitch-accent
+    -   `mecari_prons.bin` — spoken hiragana pronunciations for TTS
+    -   `mecari_prons_pitch.bin` — spoken pronunciations + pitch-accent
         prediction
-    -   `mecari_tenji.bin.xz` — Braille-compatible hiragana readings used by the
+    -   `mecari_tenji.bin` — Braille-compatible hiragana readings used by the
         [Tenji Demo](https://google.github.io/tenji/)
 -   **`<mecari-ruby>` furigana & pitch-accent display** powered by
     `mecari_pron_aligner.bin` (`AlignPronunciationAndDetectTrivialSpans`),
@@ -68,7 +68,7 @@ of copying them.
 
 ### Model Files
 
-The demo loads `mecari_*.bin.xz` and `mecari_pron_aligner.bin` from same-origin
+The demo loads `mecari_*.bin` and `mecari_pron_aligner.bin` from same-origin
 `./models/` (or from `?models_base_url=...` when specified in the URL). On
 GitHub Pages, `./models/` is populated automatically during deployment from the
 latest [GitHub Release](https://github.com/google/mecari/releases).

@@ -162,9 +162,10 @@ bazel run --config=opt //mecari:mecari_analyze_main -- \
   --model=/path/to/mecari_readings_pitch.bin
 ```
 
-If you invoke a binary under `bazel-bin/` directly outside Bazel, ICU's runfiles
-lookup crashes with a segmentation fault unless `RUNFILES_DIR` is set to the
-binary's `.runfiles` directory:
+If you invoke a binary under `bazel-bin/` directly outside Bazel, set
+`RUNFILES_DIR` to the binary's `.runfiles` directory (or set `ICU_DATA` to the
+directory containing `icudt*.dat`) so ICU can load its stripped data file for
+foreign-script transliteration:
 
 ```bash
 RUNFILES_DIR=$PWD/bazel-bin/mecari/mecari_analyze_main.runfiles \

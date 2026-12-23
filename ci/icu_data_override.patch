@@ -1,0 +1,55 @@
+--- a/icu4c/source/common/BUILD.bazel
++++ b/icu4c/source/common/BUILD.bazel
+@@ -20,6 +20,18 @@
+ # not specified correctly. Use dependencies.txt in depstest for assistance. See
+ # https://stackoverflow.com/q/66111709/2077918 .
+ 
++filegroup(
++    name = "full_icu_dat",
++    srcs = ["@icu_dat"],
++    visibility = ["//visibility:public"],
++)
++
++label_flag(
++    name = "icu_data",
++    build_setting_default = ":full_icu_dat",
++    visibility = ["//visibility:public"],
++)
++
+ cc_library(
+     name = "headers",
+     hdrs = glob([
+@@ -64,11 +76,11 @@
+         "@rules_cc//cc/runfiles",
+     ],
+     data = [
+-        "@icu_dat",
++        ":icu_data",
+     ],
+     local_defines = [
+         "U_COMMON_IMPLEMENTATION",
+-        "ICU_DATA_DIR_BAZEL=\\\"$(rlocationpath @icu_dat)\\\"",
++        "ICU_DATA_DIR_BAZEL=\\\"$(rlocationpath :icu_data)\\\"",
+     ],
+     linkopts = select({
+         "@platforms//os:linux": ["-ldl"],
+--- a/icu4c/source/common/putil.cpp
++++ b/icu4c/source/common/putil.cpp
+@@ -1494,9 +1494,14 @@
+ #endif
+ 
+ #if defined(BAZEL_CURRENT_REPOSITORY) && defined(ICU_DATA_DIR_BAZEL)
+-    std::unique_ptr<Runfiles> runfiles(Runfiles::Create("", BAZEL_CURRENT_REPOSITORY));
+-    std::string dat_path = runfiles->Rlocation(ICU_DATA_DIR_BAZEL);
+-    path = dat_path.c_str();
++    std::string dat_path;
++    if (path == nullptr || *path == 0) {
++        std::unique_ptr<Runfiles> runfiles(Runfiles::Create("", BAZEL_CURRENT_REPOSITORY));
++        if (runfiles != nullptr) {
++            dat_path = runfiles->Rlocation(ICU_DATA_DIR_BAZEL);
++            path = dat_path.c_str();
++        }
++    }
+ #endif
+ 
+     if(path==nullptr) {

@@ -18,11 +18,20 @@ set -euo pipefail
 stage_model() {
   local src="$1" dst="$2" symlink_models="$3"
   [[ -f "${src}" ]] || return 0
+  [[ "${src}" == "${dst}" ]] && return 0
   [[ ! -L "${dst}" && "${src}" -ef "${dst}" ]] && return 0
-  rm -f "${dst}"
-  if (( symlink_models )); then
+  if [[ "${src}" == *.xz && "${dst}" != *.xz ]]; then
+    local tmp="${dst}.tmp.$$"
+    if xz -dc "${src}" > "${tmp}" && chmod 0644 "${tmp}" && mv -f "${tmp}" "${dst}"; then
+      return 0
+    fi
+    rm -f "${tmp}"
+    return 1
+  elif (( symlink_models )); then
+    rm -f "${dst}"
     ln -s "${src}" "${dst}"
   else
+    rm -f "${dst}"
     cp -L "${src}" "${dst}" && chmod 0644 "${dst}"
   fi
 }
@@ -52,8 +61,8 @@ main() {
 
   [[ -n "${out_dir}" ]] || { usage; exit 1; }
   mkdir -p "${out_dir}"
-  out_dir="$(cd "${out_dir}" && pwd)"
-  [[ -z "${models_dir}" ]] || models_dir="$(cd "${models_dir}" && pwd)"
+  out_dir="$(cd "${out_dir}" && pwd -P)"
+  [[ -z "${models_dir}" ]] || models_dir="$(cd "${models_dir}" && pwd -P)"
 
   local script_dir repo_root bin_demo_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,13 +91,28 @@ main() {
   if [[ -n "${models_dir}" ]]; then
     [[ ! -L "${out_dir}/models" ]] || rm -f "${out_dir}/models"
     mkdir -p "${out_dir}/models"
-    shopt -s nullglob
-    local files=("${models_dir}"/mecari_*.bin*) f
-    shopt -u nullglob
-    (( ${#files[@]} > 0 )) || echo "Warning: No mecari_*.bin* files found in ${models_dir}" >&2
-    for f in "${files[@]}"; do
-      stage_model "${f}" "${out_dir}/models/$(basename "${f}")" "${symlink_models}"
+    local staged=0 base
+    for base in \
+      mecari_readings.bin \
+      mecari_readings_pitch.bin \
+      mecari_prons.bin \
+      mecari_prons_pitch.bin \
+      mecari_tenji.bin \
+      mecari_pron_aligner.bin; do
+      if [[ -f "${models_dir}/${base}" ]]; then
+        stage_model "${models_dir}/${base}" "${out_dir}/models/${base}" "${symlink_models}"
+        staged=$((staged + 1))
+      elif [[ -f "${models_dir}/${base}.xz" ]]; then
+        stage_model "${models_dir}/${base}.xz" "${out_dir}/models/${base}" "${symlink_models}"
+        staged=$((staged + 1))
+      fi
     done
+    (( staged > 0 )) || echo "Warning: No Mecari model .bin/.bin.xz files found in ${models_dir}" >&2
+    if [[ -f "${models_dir}/version.json" ]]; then
+      stage_model "${models_dir}/version.json" "${out_dir}/models/version.json" "${symlink_models}"
+    else
+      rm -f "${out_dir}/models/version.json"
+    fi
     return 0
   fi
 

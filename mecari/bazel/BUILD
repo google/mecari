@@ -15,6 +15,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load(":icu_data.bzl", "build_icu_stripped_dat")
 
 package(
     default_applicable_licenses = ["//mecari:license"],
@@ -22,9 +23,9 @@ package(
 )
 
 cc_library(
-    name = "icu_wasm_data_builder",
-    srcs = ["icu_wasm_data_builder.cc"],
-    hdrs = ["icu_wasm_data_builder.h"],
+    name = "icu_data_builder",
+    srcs = ["icu_data_builder.cc"],
+    hdrs = ["icu_data_builder.h"],
     deps = [
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
@@ -38,10 +39,10 @@ cc_library(
 )
 
 cc_binary(
-    name = "icu_wasm_data_build_main",
-    srcs = ["icu_wasm_data_build_main.cc"],
+    name = "icu_data_build_main",
+    srcs = ["icu_data_build_main.cc"],
     deps = [
-        ":icu_wasm_data_builder",
+        ":icu_data_builder",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/flags:parse",
         "@abseil-cpp//absl/log:check",
@@ -50,11 +51,16 @@ cc_binary(
     ],
 )
 
+build_icu_stripped_dat(
+    name = "mecari_icu_dat",
+    icu_deps = ["@icu//icu4c/source/common:full_icu_dat"],
+)
+
 cc_test(
-    name = "icu_wasm_data_builder_test",
-    srcs = ["icu_wasm_data_builder_test.cc"],
+    name = "icu_data_builder_test",
+    srcs = ["icu_data_builder_test.cc"],
     deps = [
-        ":icu_wasm_data_builder",
+        ":icu_data_builder",
         "//mecari/testing:mecari_test_main",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",

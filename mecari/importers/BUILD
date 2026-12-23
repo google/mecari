@@ -341,7 +341,7 @@ cc_binary(
         "//mecari:japanese_node_mecari",
         "//mecari:ltsv",
         "//mecari:special_prons",
-        "//mecari:xz_decompress",
+        "//mecari:xz_decompress_file",
         "//mecari/pron_converter",
         "//mecari/pron_converter:pron_aligner_data",
         "//mecari/pron_converter:pron_aligner_data_file_loader",

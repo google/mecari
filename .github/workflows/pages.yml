@@ -95,11 +95,26 @@ jobs:
         run: |
           touch _site/.nojekyll
           mkdir -p _site/models
-          if gh release view --repo "${REPO}" --json assets --jq '.assets[].name' 2>/dev/null | grep -q '^mecari_.*\.bin'; then
-            gh release download --repo "${REPO}" \
-              --pattern 'mecari_*.bin*' \
+          release_json="$(gh release view --repo "${REPO}" --json tagName,assets 2>/dev/null || true)"
+          if [ -n "${release_json}" ] && printf '%s' "${release_json}" | jq -e 'any(.assets[]?; .name | test("^mecari_.*\\.bin(\\.xz)?$"))' >/dev/null; then
+            release_tag="$(printf '%s' "${release_json}" | jq -r '.tagName // empty')"
+            gh release download "${release_tag}" --repo "${REPO}" \
+              --pattern 'mecari_*.bin' \
+              --pattern 'mecari_*.bin.xz' \
               --dir _site/models \
               --clobber
+            for f in _site/models/*.bin.xz; do
+              if [ -f "$f" ]; then
+                if [ -f "${f%.xz}" ]; then
+                  rm -f "$f"
+                else
+                  xz -d -f "$f"
+                fi
+              fi
+            done
+            if [ -n "${release_tag}" ]; then
+              jq -n --arg version "${release_tag}" '{version: $version}' > _site/models/version.json
+            fi
           else
             echo "No Mecari model assets found in latest GitHub Release; deploying static shell only."
           fi

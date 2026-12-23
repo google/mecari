@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef MECARI_BAZEL_ICU_WASM_DATA_BUILDER_H_
-#define MECARI_BAZEL_ICU_WASM_DATA_BUILDER_H_
+#ifndef MECARI_BAZEL_ICU_DATA_BUILDER_H_
+#define MECARI_BAZEL_ICU_DATA_BUILDER_H_
 
 #include <string>
 
@@ -40,4 +40,4 @@ std::string FormatCppByteArrayInc(absl::string_view symbol_name,
 
 }  // namespace mecari::bazel_internal
 
-#endif  // MECARI_BAZEL_ICU_WASM_DATA_BUILDER_H_
+#endif  // MECARI_BAZEL_ICU_DATA_BUILDER_H_

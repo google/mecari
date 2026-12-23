@@ -28,8 +28,12 @@
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
-#include "flatbuffers/flatbuffers.h"
-#include "mecari/base_japanese_analyzer.h"
+#include "absl/strings/escaping.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
+#include "flatbuffers/buffer.h"
+#include "flatbuffers/flatbuffer_builder.h"
 #include "mecari/filesystem.h"
 #include "mecari/japanese_analyzer_linear.h"
 #include "mecari/japanese_analyzer_linear_pron_only.h"
@@ -39,6 +43,7 @@
 #include "mecari/japanese_lattice_mecari.h"
 #include "mecari/japanese_lattice_mecari_pron_only.h"
 #include "mecari/japanese_lattice_populator_only.h"
+#include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_model_base.lite.fbs.h"
 #include "mecari/japanese_model_linear.lite.fbs.h"
 #include "mecari/japanese_model_linear_pron_only.lite.fbs.h"
@@ -46,7 +51,7 @@
 #include "mecari/mecab_mozc/japanese_analyzer_mecab_resources.h"
 #include "mecari/mecab_mozc/japanese_lattice_mecab.h"
 #include "mecari/mecab_mozc/japanese_model_mecab.lite.fbs.h"
-#include "mecari/xz_decompress.h"
+#include "mecari/xz_decompress_file.h"
 
 namespace mecari {
 
@@ -105,12 +110,11 @@ absl::Status LoadJapaneseAnalyzer(std::unique_ptr<std::string> buffer, Fn fn) {
 template <typename Fn>
 absl::Status LoadJapaneseAnalyzer(absl::string_view path, Fn fn) {
   auto buffer = std::make_unique<std::string>();
-  ABSL_RETURN_IF_ERROR(
-      filesystem::GetContents(path, buffer.get(), /*is_binary=*/true));
   if (absl::EndsWith(path, ".xz")) {
-    std::string decompressed;
-    ABSL_RETURN_IF_ERROR(XzDecompress(*buffer, &decompressed));
-    *buffer = std::move(decompressed);
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(path, *buffer));
+  } else {
+    ABSL_RETURN_IF_ERROR(
+        filesystem::GetContents(path, buffer.get(), /*is_binary=*/true));
   }
   return LoadJapaneseAnalyzer(std::move(buffer), std::forward<Fn>(fn));
 }
@@ -129,12 +133,11 @@ inline absl::StatusOr<AnyJapaneseAnalyzer> LoadJapaneseAnalyzer(
 inline absl::StatusOr<AnyJapaneseAnalyzer> LoadJapaneseAnalyzer(
     absl::string_view path) {
   auto buffer = std::make_unique<std::string>();
-  ABSL_RETURN_IF_ERROR(
-      filesystem::GetContents(path, buffer.get(), /*is_binary=*/true));
   if (absl::EndsWith(path, ".xz")) {
-    std::string decompressed;
-    ABSL_RETURN_IF_ERROR(XzDecompress(*buffer, &decompressed));
-    *buffer = std::move(decompressed);
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(path, *buffer));
+  } else {
+    ABSL_RETURN_IF_ERROR(
+        filesystem::GetContents(path, buffer.get(), /*is_binary=*/true));
   }
   return LoadJapaneseAnalyzer(std::move(buffer));
 }

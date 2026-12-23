@@ -17,9 +17,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
-#include <new>
 #include <optional>
 #include <string>
 #include <utility>
@@ -76,61 +77,15 @@ constexpr absl::string_view kXzMagicHeader(
     "\xFD"
     "7zXZ\x00",
     6);
+constexpr size_t kMinBufferGrowthBytes = 64 * 1024;
+constexpr size_t kMaxLinearGrowthStepBytes = 4 * 1024 * 1024;
 
-// Owns a 16-byte aligned byte buffer so FlatBuffers fields marked with
-// `(force_align: 8)` or `(force_align: 16)` (such as
-// `PronAlignerDataFbs.fingerprints` and `FeatureLookupCache.entries`) remain
-// properly aligned on both 64-bit native and 32-bit WebAssembly targets.
-class AlignedByteBuffer {
- public:
-  AlignedByteBuffer() = default;
-
-  explicit AlignedByteBuffer(absl::string_view bytes) : size_(bytes.size()) {
-    const size_t alloc_size = size_ == 0 ? 16 : size_;
-    data_ =
-        static_cast<uint8_t*>(::operator new(alloc_size, std::align_val_t{16}));
-    if (size_ > 0) {
-      std::memcpy(data_, bytes.data(), size_);
-    }
-  }
-
-  ~AlignedByteBuffer() { Reset(); }
-
-  AlignedByteBuffer(const AlignedByteBuffer&) = delete;
-  AlignedByteBuffer& operator=(const AlignedByteBuffer&) = delete;
-
-  AlignedByteBuffer(AlignedByteBuffer&& other) noexcept
-      : data_(other.data_), size_(other.size_) {
-    other.data_ = nullptr;
-    other.size_ = 0;
-  }
-
-  AlignedByteBuffer& operator=(AlignedByteBuffer&& other) noexcept {
-    if (this != &other) {
-      Reset();
-      data_ = other.data_;
-      size_ = other.size_;
-      other.data_ = nullptr;
-      other.size_ = 0;
-    }
-    return *this;
-  }
-
-  const uint8_t* data() const { return data_; }
-  size_t size() const { return size_; }
-
- private:
-  void Reset() {
-    if (data_ != nullptr) {
-      ::operator delete(data_, std::align_val_t{16});
-      data_ = nullptr;
-      size_ = 0;
-    }
-  }
-
-  uint8_t* data_ = nullptr;
-  size_t size_ = 0;
-};
+size_t AlignOffset16(const uint8_t* raw) {
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(raw);
+  return (AlignedByteBuffer::kAlignment -
+          (addr % AlignedByteBuffer::kAlignment)) %
+         AlignedByteBuffer::kAlignment;
+}
 
 struct ByteSpan {
   size_t begin = 0;
@@ -372,9 +327,110 @@ absl::StatusOr<WebDemoExtractedTokens> ExtractTokensFromMecariLattice(
       raw_input, normalized_text, normalization_edits, lattice, nodes);
 }
 
+AlignedByteBuffer::~AlignedByteBuffer() { Reset(); }
+
+AlignedByteBuffer& AlignedByteBuffer::operator=(
+    AlignedByteBuffer&& other) noexcept {
+  if (this != &other) {
+    Reset();
+    raw_ = std::exchange(other.raw_, nullptr);
+    offset_ = std::exchange(other.offset_, 0);
+    size_ = std::exchange(other.size_, 0);
+    capacity_ = std::exchange(other.capacity_, 0);
+  }
+  return *this;
+}
+
+absl::StatusOr<AlignedByteBuffer> AlignedByteBuffer::CopyFrom(
+    absl::string_view bytes) {
+  AlignedByteBuffer buf;
+  if (!bytes.empty()) {
+    if (!buf.Reserve(bytes.size())) {
+      return absl::ResourceExhaustedError(
+          "Out of memory allocating aligned buffer.");
+    }
+    std::memcpy(buf.raw_ + buf.offset_, bytes.data(), bytes.size());
+    buf.size_ = bytes.size();
+  }
+  return buf;
+}
+
+bool AlignedByteBuffer::ReallocTo(size_t new_capacity) {
+  if (new_capacity < size_ ||
+      new_capacity > std::numeric_limits<size_t>::max() - kAlignment) {
+    return false;
+  }
+  const size_t alloc_bytes = new_capacity + kAlignment;
+  uint8_t* new_raw = static_cast<uint8_t*>(std::realloc(raw_, alloc_bytes));
+  if (new_raw == nullptr) {
+    return false;
+  }
+  const size_t new_offset = AlignOffset16(new_raw);
+  if (new_offset != offset_ && size_ > 0) {
+    std::memmove(new_raw + new_offset, new_raw + offset_, size_);
+  }
+  raw_ = new_raw;
+  offset_ = new_offset;
+  capacity_ = new_capacity;
+  return true;
+}
+
+bool AlignedByteBuffer::Reserve(size_t min_capacity) {
+  if (min_capacity <= capacity_) {
+    return true;
+  }
+  return ReallocTo(min_capacity);
+}
+
+bool AlignedByteBuffer::Append(const uint8_t* bytes, size_t len,
+                               size_t max_capacity) {
+  if (len == 0) {
+    return true;
+  }
+  if (bytes == nullptr || size_ > max_capacity || len > max_capacity - size_) {
+    return false;
+  }
+  const size_t needed = size_ + len;
+  if (needed > capacity_) {
+    const size_t step = std::min(capacity_, kMaxLinearGrowthStepBytes);
+    size_t next_cap =
+        capacity_ == 0 ? std::max(needed, kMinBufferGrowthBytes)
+                       : (capacity_ > max_capacity - step ? max_capacity
+                                                          : capacity_ + step);
+    next_cap = std::max(next_cap, needed);
+    next_cap = std::min(next_cap, max_capacity);
+    if (!ReallocTo(next_cap)) {
+      return false;
+    }
+  }
+  std::memcpy(raw_ + offset_ + size_, bytes, len);
+  size_ += len;
+  return true;
+}
+
+void AlignedByteBuffer::ShrinkToFit() {
+  if (size_ == 0) {
+    Reset();
+    return;
+  }
+  if (capacity_ > size_) {
+    // Best-effort trim; ignore allocation failure and retain existing buffer.
+    (void)ReallocTo(size_);
+  }
+}
+
+void AlignedByteBuffer::Reset() {
+  if (raw_ != nullptr) {
+    std::free(raw_);
+    raw_ = nullptr;
+  }
+  offset_ = 0;
+  size_ = 0;
+  capacity_ = 0;
+}
+
 StreamingXzDecompressor::StreamingXzDecompressor(size_t max_decompressed_bytes)
     : max_decompressed_bytes_(max_decompressed_bytes),
-      output_(std::make_unique<std::string>()),
       scratch_out_(kDefaultChunkOutBufferSize) {}
 
 StreamingXzDecompressor::~StreamingXzDecompressor() { CloseStream(); }
@@ -407,15 +463,22 @@ void StreamingXzDecompressor::CloseStream() {
 }
 
 absl::Status StreamingXzDecompressor::FeedChunk(absl::string_view chunk) {
-  ABSL_RETURN_IF_ERROR(InitIfNeeded());
-  if (chunk.empty()) return absl::OkStatus();
+  if (!sticky_error_.ok()) return sticky_error_;
+  if (finished_) {
+    return absl::FailedPreconditionError(
+        "StreamingXzDecompressor has already finished.");
+  }
+  if (chunk.empty()) {
+    return stream_ended_ ? absl::OkStatus() : InitIfNeeded();
+  }
   if (stream_ended_) {
     CloseStream();
-    output_.reset();
+    output_.Reset();
     sticky_error_ = absl::InvalidArgumentError(
         "Unexpected trailing bytes after XZ stream end.");
     return sticky_error_;
   }
+  ABSL_RETURN_IF_ERROR(InitIfNeeded());
 
   compressed_bytes_fed_ += chunk.size();
   strm_.next_in = reinterpret_cast<const uint8_t*>(chunk.data());
@@ -427,30 +490,37 @@ absl::Status StreamingXzDecompressor::FeedChunk(absl::string_view chunk) {
     const lzma_ret ret = lzma_code(&strm_, LZMA_RUN);
     const size_t produced = scratch_out_.size() - strm_.avail_out;
     if (produced > 0) {
-      if (produced > max_decompressed_bytes_ - output_->size()) {
+      if (produced > max_decompressed_bytes_ - output_.size()) {
         CloseStream();
-        output_.reset();
+        output_.Reset();
         sticky_error_ = absl::ResourceExhaustedError(
             "Decompressed XZ model exceeds maximum allowed size.");
         return sticky_error_;
       }
-      output_->append(reinterpret_cast<const char*>(scratch_out_.data()),
-                      produced);
+      if (!output_.Append(scratch_out_.data(), produced,
+                          max_decompressed_bytes_)) {
+        CloseStream();
+        output_.Reset();
+        sticky_error_ = absl::ResourceExhaustedError(
+            "Out of memory while decompressing XZ model.");
+        return sticky_error_;
+      }
     }
     if (ret == LZMA_STREAM_END) {
       if (strm_.avail_in > 0) {
         CloseStream();
-        output_.reset();
+        output_.Reset();
         sticky_error_ = absl::InvalidArgumentError(
             "Unexpected trailing bytes after XZ stream end.");
         return sticky_error_;
       }
+      CloseStream();
       stream_ended_ = true;
       break;
     }
     if (ret != LZMA_OK) {
       CloseStream();
-      output_.reset();
+      output_.Reset();
       sticky_error_ = absl::InvalidArgumentError(
           absl::StrCat("XZ decompression failed with code: ", ret));
       return sticky_error_;
@@ -459,13 +529,21 @@ absl::Status StreamingXzDecompressor::FeedChunk(absl::string_view chunk) {
   return absl::OkStatus();
 }
 
-absl::StatusOr<std::unique_ptr<std::string>> StreamingXzDecompressor::Finish() {
-  ABSL_RETURN_IF_ERROR(InitIfNeeded());
+absl::StatusOr<AlignedByteBuffer> StreamingXzDecompressor::Finish() {
+  if (!sticky_error_.ok()) return sticky_error_;
+  if (finished_) {
+    return absl::FailedPreconditionError(
+        "StreamingXzDecompressor has already finished.");
+  }
   if (stream_ended_) {
     CloseStream();
+    scratch_out_.clear();
+    scratch_out_.shrink_to_fit();
+    output_.ShrinkToFit();
     finished_ = true;
     return std::move(output_);
   }
+  ABSL_RETURN_IF_ERROR(InitIfNeeded());
   strm_.next_in = nullptr;
   strm_.avail_in = 0;
 
@@ -475,24 +553,33 @@ absl::StatusOr<std::unique_ptr<std::string>> StreamingXzDecompressor::Finish() {
     const lzma_ret ret = lzma_code(&strm_, LZMA_FINISH);
     const size_t produced = scratch_out_.size() - strm_.avail_out;
     if (produced > 0) {
-      if (produced > max_decompressed_bytes_ - output_->size()) {
+      if (produced > max_decompressed_bytes_ - output_.size()) {
         CloseStream();
-        output_.reset();
+        output_.Reset();
         sticky_error_ = absl::ResourceExhaustedError(
             "Decompressed XZ model exceeds maximum allowed size.");
         return sticky_error_;
       }
-      output_->append(reinterpret_cast<const char*>(scratch_out_.data()),
-                      produced);
+      if (!output_.Append(scratch_out_.data(), produced,
+                          max_decompressed_bytes_)) {
+        CloseStream();
+        output_.Reset();
+        sticky_error_ = absl::ResourceExhaustedError(
+            "Out of memory while decompressing XZ model.");
+        return sticky_error_;
+      }
     }
     if (ret == LZMA_STREAM_END) {
       CloseStream();
+      scratch_out_.clear();
+      scratch_out_.shrink_to_fit();
+      output_.ShrinkToFit();
       finished_ = true;
       return std::move(output_);
     }
     if (ret != LZMA_OK) {
       CloseStream();
-      output_.reset();
+      output_.Reset();
       sticky_error_ = absl::InvalidArgumentError(
           absl::StrCat("XZ stream finalization failed with code: ", ret));
       return sticky_error_;
@@ -525,9 +612,21 @@ absl::Status MecariWebDemoEngine::LoadModelFromDecompressor(
   if (model_id.empty()) {
     return absl::InvalidArgumentError("model_id must not be empty.");
   }
-  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<std::string> data_buf,
-                        decompressor.Finish());
-  return LoadUncompressedModelBytes(model_id, *data_buf);
+  ABSL_ASSIGN_OR_RETURN(AlignedByteBuffer data_buf, decompressor.Finish());
+  return LoadUncompressedModelBuffer(model_id, std::move(data_buf));
+}
+
+absl::Status MecariWebDemoEngine::LoadModelFromBuffer(
+    absl::string_view model_id, AlignedByteBuffer& buffer) {
+  if (model_id.empty()) {
+    return absl::InvalidArgumentError("model_id must not be empty.");
+  }
+  if (buffer.empty()) {
+    return absl::InvalidArgumentError("Model buffer is empty.");
+  }
+  buffer.ShrinkToFit();
+  AlignedByteBuffer owned = std::move(buffer);
+  return LoadUncompressedModelBuffer(model_id, std::move(owned));
 }
 
 absl::Status MecariWebDemoEngine::LoadModelBytes(absl::string_view model_id,
@@ -543,20 +642,21 @@ absl::Status MecariWebDemoEngine::LoadModelBytes(absl::string_view model_id,
     ABSL_RETURN_IF_ERROR(decompressor.FeedChunk(bytes));
     return LoadModelFromDecompressor(model_id, decompressor);
   }
-  return LoadUncompressedModelBytes(model_id, bytes);
+  ABSL_ASSIGN_OR_RETURN(AlignedByteBuffer aligned_buf,
+                        AlignedByteBuffer::CopyFrom(bytes));
+  return LoadUncompressedModelBuffer(model_id, std::move(aligned_buf));
 }
 
-absl::Status MecariWebDemoEngine::LoadUncompressedModelBytes(
-    absl::string_view model_id, absl::string_view bytes) {
-  if (bytes.size() <
+absl::Status MecariWebDemoEngine::LoadUncompressedModelBuffer(
+    absl::string_view model_id, AlignedByteBuffer aligned_buf) {
+  if (aligned_buf.size() <
       flatbuffers::FlatBufferBuilder::kFileIdentifierLength + 4) {
     return absl::InvalidArgumentError("Model FlatBuffer is too small.");
   }
-  if (bytes.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+  if (aligned_buf.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
     return absl::InvalidArgumentError(
         "Model FlatBuffer exceeds maximum allowed size.");
   }
-  AlignedByteBuffer aligned_buf(bytes);
   const absl::string_view identifier(
       flatbuffers::GetBufferIdentifier(aligned_buf.data()),
       flatbuffers::FlatBufferBuilder::kFileIdentifierLength);
@@ -621,9 +721,25 @@ absl::Status MecariWebDemoEngine::LoadUncompressedModelBytes(
                    absl::CHexEscape(identifier)));
 }
 
+absl::Status MecariWebDemoEngine::LoadPronAlignerFromBuffer(
+    AlignedByteBuffer& buffer) {
+  if (buffer.empty()) {
+    return absl::InvalidArgumentError("PronAligner buffer is empty.");
+  }
+  buffer.ShrinkToFit();
+  AlignedByteBuffer owned = std::move(buffer);
+  return LoadUncompressedPronAlignerBuffer(std::move(owned));
+}
+
 absl::Status MecariWebDemoEngine::LoadPronAlignerBytes(
     absl::string_view bytes) {
-  AlignedByteBuffer aligned_buf(bytes);
+  ABSL_ASSIGN_OR_RETURN(AlignedByteBuffer aligned_buf,
+                        AlignedByteBuffer::CopyFrom(bytes));
+  return LoadUncompressedPronAlignerBuffer(std::move(aligned_buf));
+}
+
+absl::Status MecariWebDemoEngine::LoadUncompressedPronAlignerBuffer(
+    AlignedByteBuffer aligned_buf) {
   ABSL_ASSIGN_OR_RETURN(
       japanese_pron_aligner::PronAlignerData aligner_data,
       japanese_pron_aligner::PronAlignerData::FromFlatBuffer(

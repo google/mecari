@@ -620,7 +620,7 @@ cc_library(
         ":ltsv",
         ":pron_type",
         ":proto_util",
-        ":xz_decompress",
+        ":xz_decompress_file",
         "//mecari/corpus:concatenate_corpora",
         "//mecari/pitch_accent:japanese_pitch_accent_annotation_parser",
         "//mecari/pron_converter:convert_to_tenji_reading",
@@ -925,10 +925,25 @@ cc_library(
     srcs = ["xz_decompress.cc"],
     hdrs = ["xz_decompress.h"],
     deps = [
+        "@abseil-cpp//absl/functional:function_ref",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-        "@gloop//gloop/util/status",
         "@xz//:lzma",
+    ],
+)
+
+cc_library(
+    name = "xz_decompress_file",
+    srcs = ["xz_decompress_file.cc"],
+    hdrs = ["xz_decompress_file.h"],
+    deps = [
+        ":filesystem",
+        ":xz_decompress",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )
 
@@ -938,6 +953,24 @@ cc_test(
     deps = [
         ":xz_decompress",
         "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+cc_test(
+    name = "xz_decompress_file_test",
+    srcs = ["xz_decompress_file_test.cc"],
+    deps = [
+        ":filesystem",
+        ":xz_decompress_file",
+        "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )
@@ -1315,7 +1348,7 @@ cc_library(
         ":filesystem",
         ":japanese_lattice_populator_resources",
         ":japanese_lattice_populator_resources_loader",
-        ":xz_decompress",
+        ":xz_decompress_file",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
@@ -1454,7 +1487,6 @@ cc_library(
     name = "japanese_analyzer_file_loader",
     hdrs = ["japanese_analyzer_file_loader.h"],
     deps = [
-        ":base_japanese_analyzer",
         ":filesystem",
         ":japanese_analyzer_linear",
         ":japanese_analyzer_linear_pron_only",
@@ -1464,10 +1496,11 @@ cc_library(
         ":japanese_lattice_mecari",
         ":japanese_lattice_mecari_pron_only",
         ":japanese_lattice_populator_only",
+        ":japanese_lattice_populator_resources",
         ":japanese_model_base_cc_fbs",
         ":japanese_model_linear_cc_fbs",
         ":japanese_model_linear_pron_only_cc_fbs",
-        ":xz_decompress",
+        ":xz_decompress_file",
         "//mecari/mecab_mozc:japanese_analyzer_mecab",
         "//mecari/mecab_mozc:japanese_analyzer_mecab_resources",
         "//mecari/mecab_mozc:japanese_lattice_mecab",
@@ -1475,6 +1508,8 @@ cc_library(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
         "@flatbuffers",
     ],
 )

@@ -24,14 +24,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <new>
 #include <string>
+#include <vector>
 
-#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "mecari/web_demo/mecari_icu_wasm_data.h"
-#include "mecari/web_demo/mecari_web_demo_core.h"
+#include "mecari/xz_decompress.h"
 #include "unicode/udata.h"
 #include "unicode/utypes.h"
 #endif
@@ -42,7 +40,8 @@ namespace {
 struct IcuInitState {
   absl::Status status;
 #ifdef MECARI_EMBED_WASM_ICU_DATA
-  uint8_t* aligned_data = nullptr;
+  std::vector<std::uint8_t> aligned_storage;
+  std::size_t aligned_offset = 0;
 #endif
 };
 
@@ -62,25 +61,30 @@ IcuInitState InitIcuDataOnce() {
     return state;
   }
 
-  StreamingXzDecompressor decompressor;
-  state.status = decompressor.FeedChunk(
+  std::string decoded;
+  state.status = mecari::XzDecompress(
       absl::string_view(reinterpret_cast<const char*>(kEmbeddedIcuDataXz),
-                        kEmbeddedIcuDataXzLen));
+                        kEmbeddedIcuDataXzLen),
+      &decoded);
   if (!state.status.ok()) {
     return state;
   }
-  absl::StatusOr<std::unique_ptr<std::string>> decoded = decompressor.Finish();
-  if (!decoded.ok()) {
-    state.status = decoded.status();
+  if (decoded.empty()) {
+    state.status = absl::InternalError("Embedded ICU data slice is empty.");
     return state;
   }
-  const size_t size = (*decoded)->size();
   // ICU requires common data registered with udata_setCommonData() to remain
   // valid for the lifetime of the process and be 16-byte aligned.
-  state.aligned_data = static_cast<uint8_t*>(
-      ::operator new(size == 0 ? 1 : size, std::align_val_t{16}));
-  std::memcpy(state.aligned_data, (*decoded)->data(), size);
-  udata_setCommonData(state.aligned_data, &icu_error);
+  constexpr std::size_t kIcuDataAlignment = 16;
+  state.aligned_storage.resize(decoded.size() + kIcuDataAlignment);
+  const std::uintptr_t raw_addr =
+      reinterpret_cast<std::uintptr_t>(state.aligned_storage.data());
+  const std::size_t rem = raw_addr % kIcuDataAlignment;
+  state.aligned_offset = rem == 0 ? 0 : kIcuDataAlignment - rem;
+  std::memcpy(state.aligned_storage.data() + state.aligned_offset,
+              decoded.data(), decoded.size());
+  udata_setCommonData(state.aligned_storage.data() + state.aligned_offset,
+                      &icu_error);
   if (U_FAILURE(icu_error)) {
     state.status = absl::InternalError(u_errorName(icu_error));
     return state;

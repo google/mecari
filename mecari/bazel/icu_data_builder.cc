@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "mecari/bazel/icu_wasm_data_builder.h"
+#include "mecari/bazel/icu_data_builder.h"
 
 #include <array>
 #include <cstddef>

@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -123,6 +122,44 @@ std::string MakeTestPronAlignerFlatBufferBytes() {
                      fbb.GetSize());
 }
 
+TEST(AlignedByteBufferTest, Preserves16ByteAlignmentAcrossGrowthAndShrink) {
+  AlignedByteBuffer buf;
+  EXPECT_TRUE(buf.empty());
+  EXPECT_EQ(buf.data(), nullptr);
+
+  std::string expected;
+  std::string chunk(100 * 1024, '\0');
+  for (size_t i = 0; i < 6; ++i) {
+    std::fill(chunk.begin(), chunk.end(), static_cast<char>('A' + i));
+    ASSERT_TRUE(buf.Append(reinterpret_cast<const uint8_t*>(chunk.data()),
+                           chunk.size(), /*max_capacity=*/1024 * 1024));
+    expected.append(chunk);
+    EXPECT_EQ(
+        reinterpret_cast<uintptr_t>(buf.data()) % AlignedByteBuffer::kAlignment,
+        0u);
+    EXPECT_EQ(buf.size(), expected.size());
+  }
+  EXPECT_EQ(buf.as_string_view(), expected);
+
+  buf.ShrinkToFit();
+  EXPECT_EQ(
+      reinterpret_cast<uintptr_t>(buf.data()) % AlignedByteBuffer::kAlignment,
+      0u);
+  EXPECT_EQ(buf.size(), expected.size());
+  EXPECT_EQ(buf.capacity(), expected.size());
+  EXPECT_EQ(buf.as_string_view(), expected);
+
+  EXPECT_FALSE(buf.Append(reinterpret_cast<const uint8_t*>(chunk.data()),
+                          chunk.size(), /*max_capacity=*/buf.size() + 10));
+
+  ABSL_ASSERT_OK_AND_ASSIGN(AlignedByteBuffer copy,
+                            AlignedByteBuffer::CopyFrom("hello"));
+  EXPECT_EQ(
+      reinterpret_cast<uintptr_t>(copy.data()) % AlignedByteBuffer::kAlignment,
+      0u);
+  EXPECT_EQ(copy.as_string_view(), "hello");
+}
+
 TEST(StreamingXzDecompressorTest, DecompressesMultiChunkStream) {
   std::string payload;
   for (int i = 0; i < 1000; ++i) {
@@ -136,10 +173,13 @@ TEST(StreamingXzDecompressorTest, DecompressesMultiChunkStream) {
     ABSL_ASSERT_OK(decompressor.FeedChunk(
         absl::string_view(compressed).substr(offset, 37)));
   }
-  ABSL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<std::string> decompressed,
+  ABSL_ASSERT_OK_AND_ASSIGN(AlignedByteBuffer decompressed,
                             decompressor.Finish());
-  ASSERT_NE(decompressed, nullptr);
-  EXPECT_EQ(*decompressed, payload);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(decompressed.data()) %
+                AlignedByteBuffer::kAlignment,
+            0u);
+  EXPECT_EQ(decompressed.as_string_view(), payload);
+  EXPECT_EQ(decompressed.capacity(), payload.size());
   EXPECT_EQ(decompressor.compressed_bytes_fed(), compressed.size());
 }
 
@@ -170,14 +210,18 @@ TEST(StreamingXzDecompressorTest,
   const std::string compressed = XzCompressForTest(payload);
   ASSERT_THAT(compressed, Not(IsEmpty()));
 
-  // Single-chunk FeedChunk reaches LZMA_STREAM_END before Finish() is called.
+  // Single-chunk FeedChunk reaches LZMA_STREAM_END before Finish() is called;
+  // an empty follow-up FeedChunk is a no-op.
   {
     StreamingXzDecompressor decompressor;
     ABSL_ASSERT_OK(decompressor.FeedChunk(compressed));
-    ABSL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<std::string> decompressed,
+    ABSL_ASSERT_OK(decompressor.FeedChunk(""));
+    ABSL_ASSERT_OK_AND_ASSIGN(AlignedByteBuffer decompressed,
                               decompressor.Finish());
-    ASSERT_NE(decompressed, nullptr);
-    EXPECT_EQ(*decompressed, payload);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(decompressed.data()) %
+                  AlignedByteBuffer::kAlignment,
+              0u);
+    EXPECT_EQ(decompressed.as_string_view(), payload);
   }
 
   // Trailing bytes in the same chunk must be rejected.
@@ -261,6 +305,45 @@ TEST(MecariWebDemoEngineTest, CustomAndFuzzyPronComparisonModesWork) {
   }
 }
 
+TEST(AlignedByteBufferTest, AppendEdgeCasesMoveAndShrinkToFit) {
+  AlignedByteBuffer buf;
+  EXPECT_TRUE(buf.Append(nullptr, 0, /*max_capacity=*/0));
+  EXPECT_FALSE(buf.Append(nullptr, 4, /*max_capacity=*/64));
+  EXPECT_TRUE(buf.Reserve(32));
+  EXPECT_GE(buf.capacity(), 32u);
+  buf.ShrinkToFit();
+  EXPECT_EQ(buf.capacity(), 0u);
+  EXPECT_EQ(buf.data(), nullptr);
+
+  const std::string chunk(100, 'x');
+  EXPECT_TRUE(buf.Append(reinterpret_cast<const uint8_t*>(chunk.data()),
+                         chunk.size(), /*max_capacity=*/128));
+  EXPECT_EQ(
+      reinterpret_cast<uintptr_t>(buf.data()) % AlignedByteBuffer::kAlignment,
+      0u);
+  EXPECT_EQ(buf.as_string_view(), chunk);
+
+  // max_capacity smaller than current size_ must fail without underflow or
+  // modifying the buffer.
+  EXPECT_FALSE(buf.Append(reinterpret_cast<const uint8_t*>("y"), 1,
+                          /*max_capacity=*/16));
+  EXPECT_EQ(buf.as_string_view(), chunk);
+
+  // Move construction and assignment preserve data and alignment.
+  AlignedByteBuffer moved_ctor(std::move(buf));
+  EXPECT_EQ(moved_ctor.as_string_view(), chunk);
+  AlignedByteBuffer moved_assign;
+  moved_assign = std::move(moved_ctor);
+  EXPECT_EQ(moved_assign.as_string_view(), chunk);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(moved_assign.data()) %
+                AlignedByteBuffer::kAlignment,
+            0u);
+
+  ABSL_ASSERT_OK_AND_ASSIGN(AlignedByteBuffer empty_copy,
+                            AlignedByteBuffer::CopyFrom(""));
+  EXPECT_TRUE(empty_copy.empty());
+}
+
 TEST(MecariWebDemoEngineTest, RejectsInvalidPronAlignerAndModelBuffers) {
   MecariWebDemoEngine engine;
   EXPECT_THAT(engine.LoadPronAlignerBytes("short"),
@@ -269,6 +352,25 @@ TEST(MecariWebDemoEngineTest, RejectsInvalidPronAlignerAndModelBuffers) {
               StatusIs(absl::StatusCode::kInvalidArgument));
   EXPECT_THAT(engine.LoadModelBytes("bad_model", "not_a_flatbuffer"),
               StatusIs(absl::StatusCode::kInvalidArgument));
+  {
+    AlignedByteBuffer empty_buf;
+    EXPECT_THAT(engine.LoadModelFromBuffer("bad_model", empty_buf),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+    EXPECT_THAT(engine.LoadPronAlignerFromBuffer(empty_buf),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+  {
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        AlignedByteBuffer bad_model,
+        AlignedByteBuffer::CopyFrom("not_a_flatbuffer_model"));
+    EXPECT_THAT(engine.LoadModelFromBuffer("bad_model", bad_model),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        AlignedByteBuffer bad_aligner,
+        AlignedByteBuffer::CopyFrom(std::string(64, 'z')));
+    EXPECT_THAT(engine.LoadPronAlignerFromBuffer(bad_aligner),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
 
   // Corrupted buffers carrying valid "MJLL" / "MJL0" identifiers at offset 4
   // with out-of-bounds root offsets must be rejected by flatbuffers::Verifier.
@@ -933,6 +1035,26 @@ TEST(MecariWebDemoEngineTest, LoadsCachedModelFromUnalignedBufferAndAnalyzes) {
   EXPECT_EQ(res.tokens[0].surface, "東京");
   ASSERT_EQ(res.tokens[0].pron_parts.size(), 1u);
   EXPECT_EQ(res.tokens[0].pron_parts[0].pronunciation, "とーきょー");
+
+  // Streaming uncompressed bytes into AlignedByteBuffer and loading zero-copy.
+  AlignedByteBuffer model_buf;
+  ASSERT_TRUE(model_buf.Reserve(unaligned.size()));
+  ASSERT_TRUE(model_buf.Append(
+      reinterpret_cast<const uint8_t*>(unaligned.data()), unaligned.size(),
+      StreamingXzDecompressor::kDefaultMaxDecompressedBytes));
+  ABSL_ASSERT_OK(engine.LoadModelFromBuffer("cached_zero_copy", model_buf));
+  EXPECT_TRUE(model_buf.empty());
+  ABSL_ASSERT_OK_AND_ASSIGN(const WebDemoAnalysisResult zc_res,
+                            engine.Analyze("cached_zero_copy", "東京"));
+  ASSERT_EQ(zc_res.tokens.size(), 1u);
+  EXPECT_EQ(zc_res.tokens[0].pron_parts[0].pronunciation, "とーきょー");
+
+  const std::string aligner_bytes = MakeTestPronAlignerFlatBufferBytes();
+  ABSL_ASSERT_OK_AND_ASSIGN(AlignedByteBuffer aligner_buf,
+                            AlignedByteBuffer::CopyFrom(aligner_bytes));
+  ABSL_ASSERT_OK(engine.LoadPronAlignerFromBuffer(aligner_buf));
+  EXPECT_TRUE(aligner_buf.empty());
+  EXPECT_TRUE(engine.HasPronAligner());
 }
 
 }  // namespace

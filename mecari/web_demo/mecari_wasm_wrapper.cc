@@ -30,6 +30,7 @@
 
 namespace {
 
+using ::mecari::web_demo::AlignedByteBuffer;
 using ::mecari::web_demo::EnsureIcuDataInitialized;
 using ::mecari::web_demo::MecariWebDemoEngine;
 using ::mecari::web_demo::StreamingXzDecompressor;
@@ -181,6 +182,18 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
   emscripten::register_vector<WebDemoAlignedSpan>("VectorAlignedSpan");
   emscripten::register_vector<std::string>("VectorString");
 
+  emscripten::class_<AlignedByteBuffer>("AlignedByteBuffer")
+      .constructor<>()
+      .function("reserve", &AlignedByteBuffer::Reserve)
+      .function(
+          "appendChunkPtr",
+          +[](AlignedByteBuffer& buf, uintptr_t ptr, size_t len) -> bool {
+            return buf.Append(
+                reinterpret_cast<const uint8_t*>(ptr), len,
+                StreamingXzDecompressor::kDefaultMaxDecompressedBytes);
+          })
+      .function("size", &AlignedByteBuffer::size);
+
   emscripten::class_<StreamingXzDecompressor>("StreamingXzDecompressor")
       .constructor<>()
       .function(
@@ -201,6 +214,24 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
               return s;
             }
             return engine.LoadModelFromDecompressor(model_id, dec);
+          })
+      .function(
+          "loadModelFromBuffer",
+          +[](MecariWebDemoEngine& engine, const std::string& model_id,
+              AlignedByteBuffer& buf) -> absl::Status {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.LoadModelFromBuffer(model_id, buf);
+          })
+      .function(
+          "loadPronAlignerFromBuffer",
+          +[](MecariWebDemoEngine& engine,
+              AlignedByteBuffer& buf) -> absl::Status {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.LoadPronAlignerFromBuffer(buf);
           })
       .function(
           "loadPronAlignerBytesPtr",

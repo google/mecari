@@ -26,26 +26,22 @@
 #include "mecari/filesystem.h"
 #include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_lattice_populator_resources_loader.h"
-#include "mecari/xz_decompress.h"
+#include "mecari/xz_decompress_file.h"
 
 namespace mecari {
 
 absl::StatusOr<OwnedJapaneseLatticePopulatorResources>
 LoadJapaneseLatticePopulatorResourcesFromModelFile(absl::string_view filename) {
-  std::string buf;
-  {
+  auto buf = std::make_unique<std::string>();
+  if (absl::EndsWith(filename, ".xz")) {
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(filename, *buf));
+  } else {
     ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFileAsStatusOr(
                                           filename, /*is_binary=*/true));
-    RET_CHECK(input->ReadAll(&buf));
-  }
-  if (absl::EndsWith(filename, ".xz")) {
-    std::string decompressed;
-    ABSL_RETURN_IF_ERROR(XzDecompress(buf, &decompressed));
-    buf = std::move(decompressed);
+    RET_CHECK(input->ReadAll(buf.get()));
   }
 
-  return LoadJapaneseLatticePopulatorResourcesFromModelData(
-      std::make_unique<std::string>(std::move(buf)));
+  return LoadJapaneseLatticePopulatorResourcesFromModelData(std::move(buf));
 }
 
 }  // namespace mecari

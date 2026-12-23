@@ -58,7 +58,7 @@
 #include "mecari/pron_converter/pron_aligner_data_file_loader.h"
 #include "mecari/pron_converter/pron_converter.h"
 #include "mecari/special_prons.h"
-#include "mecari/xz_decompress.h"
+#include "mecari/xz_decompress_file.h"
 #include "re2/re2.h"
 
 ABSL_FLAG(std::string, mozc_dictionary_dir, "",
@@ -412,12 +412,11 @@ absl::StatusOr<TextDictionary> LoadDictionaryFiles(
 absl::StatusOr<JapaneseAnalyzerLinear<JapaneseLatticeMecari>> LoadMecariModel(
     absl::string_view path) {
   auto data = std::make_unique<std::string>();
-  ABSL_RETURN_IF_ERROR(
-      filesystem::GetContents(path, data.get(), /*is_binary=*/true));
   if (absl::EndsWith(path, ".xz")) {
-    std::string decompressed;
-    ABSL_RETURN_IF_ERROR(XzDecompress(*data, &decompressed));
-    *data = std::move(decompressed);
+    ABSL_RETURN_IF_ERROR(XzDecompressFile(path, *data));
+  } else {
+    ABSL_RETURN_IF_ERROR(
+        filesystem::GetContents(path, data.get(), /*is_binary=*/true));
   }
   const char* data_ptr = data->data();
   ABSL_ASSIGN_OR_RETURN(
