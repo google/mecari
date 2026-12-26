@@ -64,60 +64,94 @@ class NumberPopulator : BaseLatticePopulator<LatticeT> {
         }
         const absl::Status status = PopulateDecimal(span, frac_span);
         if (status.ok()) {
+          if (this->pron_type() == PronType::kTenji && span.has_kanji() &&
+              !frac_span.has_kanji_power &&
+              span.next_code_point(this->lattice_.text()) == U'・') {
+            PopulateCardinalAndDigits(span);
+            PopulateCardinalAndDigits(frac_span);
+          }
           ++i;
         } else {
           LOG(WARNING) << "Verbalization error: " << status;
         }
       } else if (!span.digits.empty()) {
-        if (span.verbalizable_as_cardinal() ||
-            (!span.has_kanji() && span.is_two_digits_with_leading_zero())) {
-          PopulateCardinal(span);
-        }
-        if (!span.has_kanji_power && span.group_separator != U' ') {
-          const PronType pron_type = this->pron_type();
-          if (span.digits.size() > 1) {
-            PopulateDigits(JapaneseSemioticType::DIGITS,
-                           JapaneseSemioticType::DIGITS_S, span, kZero,
-                           [pron_type](int digit) {
-                             return GetNativeDigitPronLong(digit, pron_type);
-                           });
-          } else if (span.digits[0] == 2) {
-            this->AddOrUpdate(JapaneseSemioticType::DIGITS, span.span,
-                              {kTwoLong});
-          } else if (span.digits[0] == 5) {
-            this->AddOrUpdate(JapaneseSemioticType::DIGITS, span.span,
-                              {kFiveLong});
-          }
-          if (span.has_zero()) {
-            PopulateDigits(
-                JapaneseSemioticType::DIGITS_ZERO_REI,
-                JapaneseSemioticType::DIGITS_ZERO_REI_S, span,
-                pron_type == PronType::kProns ? kZeroRei : kZeroReiReading,
-                [pron_type](int digit) {
-                  return GetNativeDigitPronLong(digit, pron_type);
-                });
-            PopulateDigits(JapaneseSemioticType::DIGITS_ZERO_MARU,
-                           JapaneseSemioticType::DIGITS_ZERO_MARU_S, span,
-                           kZeroMaru, [pron_type](int digit) {
-                             return GetNativeDigitPronLong(digit, pron_type);
-                           });
-          }
-          if (pron_type != PronType::kTenji && !span.has_kanji_digit &&
-              (span.digits.size() > 1 || span.digits[0] != 0)) {
-            absl::InlinedVector<PronAndLexAccent, kMaxCardinalDigits> digits;
-            digits.reserve(span.digits.size());
-            for (const auto digit : span.digits) {
-              digits.push_back(GetEnglishDigitPron(digit));
-            }
-            this->AddOrUpdate(JapaneseSemioticType::DIGITS_EN, span.span,
-                              std::move(digits));
-          }
-        }
+        PopulateCardinalAndDigits(span);
       }
     }
   }
 
  private:
+  void PopulateCardinalAndDigits(const NumericSpan& span) {
+    if (span.verbalizable_as_cardinal() ||
+        (!span.has_kanji() && span.is_two_digits_with_leading_zero())) {
+      PopulateCardinal(span);
+    }
+    if (!span.has_kanji_power && span.group_separator != U' ') {
+      const PronType pron_type = this->pron_type();
+      if (span.digits.size() > 1) {
+        PopulateDigits(JapaneseSemioticType::DIGITS,
+                       JapaneseSemioticType::DIGITS_S, span, kZero,
+                       [pron_type](int digit) {
+                         return GetNativeDigitPronLong(digit, pron_type);
+                       });
+      } else if (span.digits[0] == 2) {
+        this->AddOrUpdate(JapaneseSemioticType::DIGITS, span.span, {kTwoLong});
+      } else if (span.digits[0] == 5) {
+        this->AddOrUpdate(JapaneseSemioticType::DIGITS, span.span, {kFiveLong});
+      }
+      if (span.has_zero()) {
+        PopulateDigits(
+            JapaneseSemioticType::DIGITS_ZERO_REI,
+            JapaneseSemioticType::DIGITS_ZERO_REI_S, span,
+            pron_type == PronType::kProns ? kZeroRei : kZeroReiReading,
+            [pron_type](int digit) {
+              return GetNativeDigitPronLong(digit, pron_type);
+            });
+        PopulateDigits(JapaneseSemioticType::DIGITS_ZERO_MARU,
+                       JapaneseSemioticType::DIGITS_ZERO_MARU_S, span,
+                       kZeroMaru, [pron_type](int digit) {
+                         return GetNativeDigitPronLong(digit, pron_type);
+                       });
+      }
+      if (pron_type != PronType::kTenji && !span.has_kanji_digit &&
+          (span.digits.size() > 1 || span.digits[0] != 0)) {
+        absl::InlinedVector<PronAndLexAccent, kMaxCardinalDigits> digits;
+        digits.reserve(span.digits.size());
+        for (const auto digit : span.digits) {
+          digits.push_back(GetEnglishDigitPron(digit));
+        }
+        this->AddOrUpdate(JapaneseSemioticType::DIGITS_EN, span.span,
+                          std::move(digits));
+      }
+    }
+  }
+
+  bool IsTenjiIssenAdjacentToMyriadPower(const NumericSpan& num_span) const {
+    if (this->pron_type() != PronType::kTenji || num_span.has_kanji()) {
+      return false;
+    }
+    if (num_span.digits.size() != 4 || num_span.digits[0] != 1 ||
+        num_span.digits[1] != 0 || num_span.digits[2] != 0 ||
+        num_span.digits[3] != 0) {
+      return false;
+    }
+    const Text& text = this->lattice_.text();
+    if (ToKanjiPower(num_span.next_code_point(text)) >= 4) {
+      return true;
+    }
+    if (ToKanjiPower(num_span.prev_code_point(text)) >= 4 &&
+        num_span.span.begin >= 2) {
+      // Require the preceding myriad kanji to follow a numeral (e.g. `2万1000`,
+      // `十万1000`, `1億1000`) so words like `東京1000円` or `前兆1000` do not
+      // trigger `いっせん`.
+      const char32_t before_myriad = text.code_point(num_span.span.begin - 2);
+      const int before_myriad_power = ToKanjiPower(before_myriad);
+      return IsDigitArabicOrKanji(before_myriad) ||
+             (before_myriad_power >= 1 && before_myriad_power < 4);
+    }
+    return false;
+  }
+
   void PopulateCardinal(const NumericSpan& num_span) {
     absl::InlinedVector<PronAndLexAccent, kMaxCardinalDigits> parts;
     if (num_span.is_two_digits_with_leading_zero()) {
@@ -131,6 +165,10 @@ class NumberPopulator : BaseLatticePopulator<LatticeT> {
           num_span.digits, /*zero_rei=*/false, this->pron_type());
     }
     this->AddOrUpdate(JapaneseSemioticType::INTEGER, num_span.span, parts);
+    if (IsTenjiIssenAdjacentToMyriadPower(num_span)) {
+      this->AddOrUpdate(JapaneseSemioticType::INTEGER, num_span.span,
+                        {PronAndLexAccent{"いっせん", 3, "一千"}});
+    }
   }
 
   template <typename GetPronFn>

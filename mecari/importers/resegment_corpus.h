@@ -48,20 +48,25 @@ absl::Status ResegmentCorpus(const AnalyzerT& analyzer,
                              const TrainingCorpus& input_corpus,
                              absl::string_view summary_prefix,
                              TrainingCorpus* output_corpus,
-                             TrainingCorpus* failed_output_corpus) {
+                             TrainingCorpus* failed_output_corpus,
+                             ResegmentStats* stats = nullptr) {
   const std::size_t num_inputs = input_corpus.sentences_size();
   std::vector<absl::StatusOr<TrainingCorpus>> outputs(num_inputs);
   std::vector<TrainingCorpus> failed_outputs(num_inputs);
+  std::vector<ResegmentStats> sentence_stats(stats != nullptr ? num_inputs : 0);
   {
     {
       thread::BoundedBundle bundle(NumCPUs());
       for (std::size_t i = 0; i < num_inputs; ++i) {
-        bundle.Add([&outputs, &failed_outputs, &analyzer, &input_corpus,
-                    summary_prefix, i]() {
+        bundle.Add([&outputs, &failed_outputs, &sentence_stats, &analyzer,
+                    &input_corpus, summary_prefix, stats, i]() {
           TrainingCorpus output, failed_output;
+          ResegmentStats* local_stats =
+              stats != nullptr ? &sentence_stats[i] : nullptr;
           auto status = ResegmentSentence(
               analyzer, input_corpus.sentences(i), summary_prefix,
-              /*fallback_without_accents=*/true, &output, &failed_output);
+              /*fallback_without_accents=*/true, &output, &failed_output,
+              /*report_inserted_nodes=*/false, local_stats);
           if (status.ok()) {
             outputs[i] = std::move(output);
             failed_outputs[i] = std::move(failed_output);
@@ -75,6 +80,9 @@ absl::Status ResegmentCorpus(const AnalyzerT& analyzer,
   }
   ABSL_RETURN_IF_ERROR(ConcatenateCorpora(outputs, output_corpus));
   ConcatenateCorpora(failed_outputs, failed_output_corpus);
+  if (stats != nullptr) {
+    for (const ResegmentStats& s : sentence_stats) *stats += s;
+  }
   return absl::OkStatus();
 }
 
@@ -83,11 +91,12 @@ inline absl::Status ResegmentCorpus(std::string model_data,
                                     const TrainingCorpus& input_corpus,
                                     absl::string_view summary_prefix,
                                     TrainingCorpus* output_corpus,
-                                    TrainingCorpus* failed_output_corpus) {
+                                    TrainingCorpus* failed_output_corpus,
+                                    ResegmentStats* stats = nullptr) {
   return LoadJapaneseAnalyzer(
       std::make_unique<std::string>(std::move(model_data)), [=](auto analyzer) {
         return ResegmentCorpus(analyzer, input_corpus, summary_prefix,
-                               output_corpus, failed_output_corpus);
+                               output_corpus, failed_output_corpus, stats);
       });
 }
 

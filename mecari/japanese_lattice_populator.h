@@ -75,9 +75,6 @@ bool IsJapaneseLseqCandidate(absl::string_view surface);
 // Prohibits splits that result in a word starting with "ーゃゅょ" etc.
 bool IsJapaneseKanaBoundaryAllowed(char32_t cp1, char32_t cp2);
 
-// Whether a node can be split between the given code points.
-bool IsJapaneseLatticeBoundaryAllowed(char32_t cp1, char32_t cp2);
-
 bool ShouldAttemptTransliteration(const JapaneseCharacterCategories& categories,
                                   size_t begin, size_t end);
 
@@ -320,7 +317,7 @@ class JapaneseLatticePopulator {
       span.end = std::max(span.end, span.begin + 1);
 
       // Expand the span to the nearest valid right boundary:
-      while (!valid_boundaries_[span.end] && span.end < lattice_->size()) {
+      while (span.end < lattice_->size() && !valid_boundaries_[span.end]) {
         ++span.end;
       }
       // Expand beyond trailing whitespace:
@@ -460,6 +457,19 @@ class JapaneseLatticePopulator {
         const auto quote_pos = surface.find('\'');
         allow_oov = quote_pos != absl::string_view::npos &&
                     quote_pos != surface.size() - 1;
+      }
+
+      // Keep case-folded dictionary lookup (e.g. "What's", "She's"), but avoid
+      // inserting a merged OOV node for single-apostrophe possessive "'s" (e.g.
+      // Title-case "Obama's") when "'s" is in the dictionary so
+      // PopulateFallback populates the stem separately.
+      if (allow_oov && cur.end - cur.begin >= 4) {
+        const absl::string_view surface = lattice_->slice(cur.begin, cur.end);
+        if (absl::EndsWith(surface, "'s") &&
+            surface.find('\'') == surface.size() - 2 &&
+            lattice_->HasNode(cur.end - 2, cur.end)) {
+          allow_oov = false;
+        }
       }
 
       if (IsValidNode(cur))

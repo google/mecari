@@ -32,6 +32,8 @@ cc_library(
         "//mecari:corpus_to_ltsv",
         "//mecari:detokenizer",
         "//mecari:japanese_nodes_to_sentence",
+        "//mecari:japanese_util",
+        "//mecari:pron_type",
         "//mecari:special_prons",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log",
@@ -40,8 +42,10 @@ cc_library(
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/strings",
         "@gloop//gloop/util/status:ret_check",
+        "@icu//icu4c/source/common:platform",
         "@protobuf",
         "@protobuf//:protobuf_lite",
+        "@subako_nlp//subako_nlp/unicode:utf8_decode",
     ],
 )
 
@@ -127,12 +131,16 @@ cc_test(
     data = ["//mecari/corpus/testdata:test.model"],
     deps = [
         ":resegment_sentence",
+        "//mecari:base_japanese_analyzer",
         "//mecari:corpus_cc_proto",
         "//mecari:japanese_analyzer_linear",
         "//mecari:japanese_analyzer_linear_file_loader",
         "//mecari:japanese_lattice_mecari",
+        "//mecari:japanese_lattice_populator_resources",
+        "//mecari:pron_type",
         "//mecari/testing:get_runfiles_dir",
         "//mecari/testing:mecari_test_main",
         "//mecari/testing:parse_text_proto",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )

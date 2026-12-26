@@ -44,7 +44,7 @@ using Node = JapaneseNodePopulatorOnly;
 using Allocator = JapaneseLatticePopulatorOnlyAllocator;
 using Lattice = JapaneseLatticePopulatorOnly;
 
-class BaseJapaneseAnalyzerTest : public testing::Test {
+class BaseJapaneseAnalyzerTest : public ::testing::Test {
  protected:
   const BaseJapaneseAnalyzer<Lattice>& BuildAnalyzer(
       const JapaneseDictionaryBuilder& builder) {
@@ -934,6 +934,40 @@ TEST_F(BaseJapaneseAnalyzerTest,
             "接 せっ 0 1 ANNOTATION_MATCH\n"
             "接 せつ 0 1 INVALID\n");
   EXPECT_THAT(analyzer.FindBestPath(lattice), Not(IsEmpty()));
+}
+
+TEST_F(BaseJapaneseAnalyzerTest,
+       PopulateNodesPlainTextPrunesInvalidGeminateEdges) {
+  {
+    JapaneseDictionaryBuilder builder;
+    ABSL_ASSERT_OK(builder.Add("接", "せつ"));
+    ABSL_ASSERT_OK(builder.Add("接", "せっ"));
+    ABSL_ASSERT_OK(builder.Add("あ", "あ"));
+    const auto& analyzer = BuildAnalyzer(builder);
+
+    Lattice lattice;
+    ABSL_ASSERT_OK_AND_ASSIGN(const auto path,
+                              analyzer.Analyze("接あ", &lattice, nullptr));
+    ASSERT_EQ(path.size(), 2);
+    EXPECT_EQ(path[0]->subnodes.front().pron(), "せつ");
+    EXPECT_EQ(path[1]->subnodes.front().pron(), "あ");
+    EXPECT_EQ(analyzer.NBest(lattice, 2).size(), 1);
+  }
+  // When a geminate node is the sole candidate at a boundary, PostProcess keeps
+  // the edge so the path remains traversable.
+  {
+    JapaneseDictionaryBuilder builder;
+    ABSL_ASSERT_OK(builder.Add("接", "せっ"));
+    ABSL_ASSERT_OK(builder.Add("あ", "あ"));
+    const auto& analyzer = BuildAnalyzer(builder);
+
+    Lattice lattice;
+    ABSL_ASSERT_OK_AND_ASSIGN(const auto path,
+                              analyzer.Analyze("接あ", &lattice, nullptr));
+    ASSERT_EQ(path.size(), 2);
+    EXPECT_EQ(path[0]->subnodes.front().pron(), "せっ");
+    EXPECT_EQ(path[1]->subnodes.front().pron(), "あ");
+  }
 }
 
 }  // namespace

@@ -183,6 +183,46 @@ TEST(FuzzyPronMatchTest, Regression) {
   EXPECT_GT(FuzzyPronMatch("ぐぁば", "ぐあば"), 0);
 }
 
+TEST(FuzzyPronMatchTest, CrossBoundaryAmbiguityBacktracking) {
+  // を+おお / を+おう vs お+おー (greedily matching をお vs おお strands お/う
+  // vs ー).
+  EXPECT_GT(FuzzyPronMatch("ほんきょをおおさかに", "ほんきょおおーさかに"), 0);
+  EXPECT_GT(FuzzyPronMatch("ほんきょおおーさかに", "ほんきょをおおさかに"), 0);
+  EXPECT_GT(FuzzyPronMatch("ざっしをおうだんして", "ざっしおおーだんして"), 0);
+  EXPECT_GT(FuzzyPronMatch("ざっしおおーだんして", "ざっしをおうだんして"), 0);
+
+  // を+ふう vs お+ふー (greedily matching をふ vs おふ strands う vs ー).
+  EXPECT_GT(FuzzyPronMatch("きおくをふうか", "きおくおふーか"), 0);
+  EXPECT_GT(FuzzyPronMatch("きおくおふーか", "きおくをふうか"), 0);
+  EXPECT_GT(FuzzyPronMatch("うごきをふうじた", "うごきおふーじた"), 0);
+
+  // Other overlapping multi-char/single-char rule boundaries.
+  EXPECT_GT(FuzzyPronMatch("をうう", "おうー"), 0);
+  EXPECT_GT(FuzzyPronMatch("はうう", "わうー"), 0);
+  EXPECT_GT(FuzzyPronMatch("ばああ", "ゔぁあー"), 0);
+  EXPECT_GT(FuzzyPronMatch("ゔぁあー", "ばああ"), 0);
+  EXPECT_GT(FuzzyPronMatch("きゅうう", "きゆうー"), 0);
+
+  // Prefix matching and byte-level alignments through the DP fallback.
+  int consumed = 0;
+  MatchedAlignments alignments;
+  EXPECT_GT(
+      FuzzyPronStartsWith("をおおさかふ", "おおーさか", &consumed, &alignments),
+      0);
+  EXPECT_EQ(consumed, 15);
+  EXPECT_THAT(alignments, ElementsAre(Pair(0, 0), Pair(3, 3), Pair(9, 9),
+                                      Pair(12, 12), Pair(15, 15)));
+
+  alignments.clear();
+  EXPECT_GT(FuzzyPronMatch("をふうか", "おふーか", &alignments), 0);
+  EXPECT_THAT(alignments,
+              ElementsAre(Pair(0, 0), Pair(3, 3), Pair(9, 9), Pair(12, 12)));
+
+  // Non-matches with overlapping prefixes must still return 0.
+  EXPECT_EQ(FuzzyPronMatch("をおいさか", "おおーさか"), 0);
+  EXPECT_EQ(FuzzyPronMatch("をふいか", "おふーか"), 0);
+}
+
 TEST(FuzzyPronMatchTest, ConsumedSize) {
   int consumed = 0;
   EXPECT_GT(FuzzyPronStartsWith("きょーとだいがく", "きょうと", &consumed), 0);

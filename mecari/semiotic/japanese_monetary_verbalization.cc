@@ -148,7 +148,8 @@ absl::InlinedVector<PronAndLexAccent, 4> VerbalizeSubunit(
 void ApplyUnitSandhi(PronAndLexAccent* last_num, absl::string_view first_unit) {
   if (first_unit == "えん" && last_num->pron == "よん") {
     last_num->pron = "よ";
-  } else if (first_unit == "ぽんど" && last_num->pron == "じゅー") {
+  } else if (first_unit == "ぽんど" &&
+             (last_num->pron == "じゅー" || last_num->pron == "じゅう")) {
     last_num->pron = "じゅっ";
   }
 }
@@ -166,7 +167,7 @@ void ApplySubunitSandhi(const Digits& digits, PronAndLexAccent* last_num,
       last_num->pron = "いっ";
     else if (last_num->pron == "はち")
       last_num->pron = "はっ";
-    else if (last_num->pron == "じゅー")
+    else if (last_num->pron == "じゅー" || last_num->pron == "じゅう")
       last_num->pron = "じゅっ";
   }
 }
@@ -275,7 +276,7 @@ VerbalizeMonetaryFromIso4217Code(
   return VerbalizeMonetary(
       *currency_info, country_verbalization_type, std::move(int_part_digits),
       std::move(frac_part_digits), quantity, allow_subunits,
-      allow_non_country_standalone_subunits);
+      allow_non_country_standalone_subunits, pron_type);
 }
 
 absl::StatusOr<

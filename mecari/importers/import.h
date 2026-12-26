@@ -20,6 +20,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 #include "mecari/corpus.pb.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/model.pb.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
 #include "mecari/pron_type.h"
@@ -61,13 +62,11 @@ std::string ConcatProns(const Token& token);
 std::string GetTokenKey(const Token& token);
 
 // Dictionary and Corpus import functions.
-absl::Status LoadRawCorpus(absl::string_view filename,
-                           TrainingCorpus* training_corpus);
-
 absl::Status LoadUnidicDictionary(
     absl::string_view filename, PronType pron_type,
     TextDictionary* text_dictionary,
-    const japanese_pron_aligner::PronAlignerData* pron_aligner_data = nullptr);
+    const japanese_pron_aligner::PronAlignerData* pron_aligner_data = nullptr,
+    const DictionaryExcludeList* excluded_entries = nullptr);
 
 absl::Status LoadBCCWJCorpus(
     absl::string_view filename, const TextDictionary& unidic_dictionary,

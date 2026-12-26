@@ -189,13 +189,11 @@ cc_library(
     deps = [
         ":japanese_dictionary_extract_lseq",
         "//mecari:corpus_cc_proto",
+        "//mecari:japanese_util",
         "//mecari:proto_util",
         "//mecari/lexicon:dictionary_prune",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
-        "@abseil-cpp//absl/strings:string_view",
-        "@icu//icu4c/source/common:platform",
-        "@subako_nlp//subako_nlp/unicode:utf8_decode",
     ],
 )
 

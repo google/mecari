@@ -469,27 +469,67 @@ TEST_F(JapaneseNumericSpansTest, TestPureSubMyriadOnly) {
   EXPECT_THAT(NumericSpans("1三", kPure),
               ElementsAre("[1] 1", "[三] 3 has_kanji_digit"));
 
-  // Arabic decimals and digit group separators still work, while Kanji spans
-  // are never merged across separators or middle-dots.
+  // Arabic decimals and digit group separators still work. Pure sub-myriad
+  // Kanji middle-dot decimals are detected while digit group separators and
+  // mixed Arabic/Kanji or ASCII-dot Kanji forms stay separate.
   EXPECT_THAT(NumericSpans("12,345", kPure),
               ElementsAre("[12,345] 12345 group_separator=[,]"));
   EXPECT_THAT(NumericSpans("10・2%", kPure),
               ElementsAre("[10] 10 is_decimal_int", "[2] 2 is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("一・五", kPure),
+              ElementsAre("[一] 1 has_kanji_digit is_decimal_int",
+                          "[五] 5 has_kanji_digit is_decimal_frac"));
   EXPECT_THAT(
-      NumericSpans("二・二六事件", kPure),
-      ElementsAre("[二] 2 has_kanji_digit", "[二六] 26 has_kanji_digit"));
+      NumericSpans("六十六・五", kPure),
+      ElementsAre("[六十六] 66 has_kanji_digit has_kanji_power is_decimal_int",
+                  "[五] 5 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("〇・三四%", kPure),
+              ElementsAre("[〇] 0 has_kanji_digit is_decimal_int",
+                          "[三四] 34 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("〇・〇五", kPure),
+              ElementsAre("[〇] 0 has_kanji_digit is_decimal_int",
+                          "[〇五] 05 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("二・〇二八", kPure),
+              ElementsAre("[二] 2 has_kanji_digit is_decimal_int",
+                          "[〇二八] 028 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("二三・〇", kPure),
+              ElementsAre("[二三] 23 has_kanji_digit is_decimal_int",
+                          "[〇] 0 has_kanji_digit is_decimal_frac"));
   EXPECT_THAT(
-      NumericSpans("五・一五事件", kPure),
-      ElementsAre("[五] 5 has_kanji_digit", "[一五] 15 has_kanji_digit"));
+      NumericSpans("二千九百五十七・一四", kPure),
+      ElementsAre("[二千九百五十七] 2957 has_kanji_digit has_kanji_power "
+                  "is_decimal_int",
+                  "[一四] 14 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("二・二六事件", kPure),
+              ElementsAre("[二] 2 has_kanji_digit is_decimal_int",
+                          "[二六] 26 has_kanji_digit is_decimal_frac"));
+  EXPECT_THAT(NumericSpans("五・一五事件", kPure),
+              ElementsAre("[五] 5 has_kanji_digit is_decimal_int",
+                          "[一五] 15 has_kanji_digit is_decimal_frac"));
   EXPECT_THAT(
       NumericSpans("一、〇〇〇", kPure),
       ElementsAre("[一] 1 has_kanji_digit", "[〇〇〇] 000 has_kanji_digit"));
   EXPECT_THAT(NumericSpans("1、〇〇〇", kPure),
               ElementsAre("[1] 1", "[〇〇〇] 000 has_kanji_digit"));
+  EXPECT_THAT(NumericSpans("一・5", kPure),
+              ElementsAre("[一] 1 has_kanji_digit", "[5] 5"));
+  EXPECT_THAT(NumericSpans("1・五", kPure),
+              ElementsAre("[1] 1", "[五] 5 has_kanji_digit"));
   EXPECT_THAT(NumericSpans("一.5", kPure),
               ElementsAre("[一] 1 has_kanji_digit", "[5] 5"));
   EXPECT_THAT(NumericSpans("1.五", kPure),
               ElementsAre("[1] 1", "[五] 5 has_kanji_digit"));
+  EXPECT_THAT(NumericSpans("一.五", kPure),
+              ElementsAre("[一] 1 has_kanji_digit", "[五] 5 has_kanji_digit"));
+  EXPECT_THAT(NumericSpans("一・十五", kPure),
+              ElementsAre("[一] 1 has_kanji_digit",
+                          "[十五] 15 has_kanji_digit has_kanji_power"));
+  EXPECT_THAT(
+      NumericSpans("〇二・五", kPure),
+      ElementsAre("[〇二] 02 has_kanji_digit", "[五] 5 has_kanji_digit"));
+  EXPECT_THAT(NumericSpans("一・五・三", kPure),
+              ElementsAre("[一] 1 has_kanji_digit", "[五] 5 has_kanji_digit",
+                          "[三] 3 has_kanji_digit"));
   EXPECT_THAT(NumericSpans("一.12,345", kPure),
               ElementsAre("[一] 1 has_kanji_digit",
                           "[12,345] 12345 group_separator=[,]"));

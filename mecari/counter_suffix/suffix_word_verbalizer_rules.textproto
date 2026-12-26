@@ -291,6 +291,17 @@ unidic_category_rule {
   num_pron { val: JYUU sokuon: true }
 }
 
+# Myriad power 10^16, e.g. 1京 (いっけい), 6京 (ろっけい), 8京 (はっけい),
+# 10京 (じゅっけい), 100京 (ひゃっけい).
+unidic_category_rule {
+  category: "京"
+  num_pron { val: ICHI sokuon: true decimal_fraction_digits_count_lt: 2 }
+  num_pron { val: ROKU sokuon: true decimal_fraction_digits_count_lt: 2 }
+  num_pron { val: HACHI sokuon: true decimal_fraction_digits_count_lt: 2 }
+  num_pron { val: JYUU sokuon: true }
+  num_pron { val: HYAKU sokuon: true }
+}
+
 ## Exception rules. These are always matched first.
 
 exception_rule {
@@ -399,6 +410,10 @@ exception_rule {
   suf: "切れ"
   suf: "匙"
   suf: "口"
+  suf_with_pron {
+    suf: "品"
+    pron: "しな"
+  }
   suf: "坪"
   suf: "塊"
   suf: "壺"
@@ -470,6 +485,26 @@ exception_rule {
   num { eq: 4 pron { num: "よ" } }
   num { eq: 8 pron { num: "はち" } }
   num { eq: 10 pron { num: "じっ" } }
+}
+
+# Counter for deities and pillars; preserve other numbers instead of falling
+# through to DEFAULT_9.
+exception_rule {
+  suf_with_pron {
+    suf: "柱"
+    pron: "はしら"
+  }
+  code_point_before_ne: "第"
+  num { eq: 1 pron { num: "ひと" } }
+  num { eq: 2 pron { num: "ふた" } }
+  num { eq: 3 pron { num: "み" } }
+  num { eq: 4 pron { num: "よ" } }
+  num { eq: 5 pron { num: "いつ" } }
+  num { eq: 6 pron { num: "む" } }
+  num { eq: 8 pron { num: "や" } }
+  num { eq: 9 pron { num: "ここの" } }
+  num { eq: 10 pron { num: "と" } }
+  otherwise { pron { preserve: true } }
 }
 
 exception_rule {

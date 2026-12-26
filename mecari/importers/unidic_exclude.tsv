@@ -1,0 +1,176 @@
+# Excluded UniDic dictionary entries.
+#
+# Format: UTF-8 TSV. Blank lines and lines starting with '#' are ignored.
+# Each non-comment line contains either:
+#   - 1 column: surface (excludes all readings of that surface), or
+#   - 2 tab-separated columns: surface<TAB>pron (excludes only that reading).
+#
+# Note: UniDic surfaces are NFKC-normalized via NormalizeText() and Title-case
+# ASCII words (e.g., "Energy") are lowercased by NormalizeDictionarySurface()
+# before matching, while ALL-CAPS (e.g., "NHK", "NISA") and CamelCase remain
+# intact.
+
+# ==============================================================================
+# Excluded surfaces (all readings)
+# ==============================================================================
+
+# Interferes with numeric / semiotic verbalization.
+00
+
+# Interfere with semiotic classes.
+1,2
+1、2
+1千
+2,3
+2、3
+2千
+2百
+3,4
+3、4
+3千
+3百
+4,5
+4、5
+4千
+4百
+5,6
+5、6
+5、6千
+5千
+5百
+6,7
+6、7
+6千
+6百
+7,8
+7、8
+7千
+7百
+8,9
+8、9
+8千
+8百
+9千
+9百
+
+# "*" pron prevents correct segmentation.
+=3
+
+# Prefer splitting "www." into 2 tokens; custom entry for "www" has 3 parts.
+www.
+www
+WWW
+
+# surface:801 pron:やおい_0 pos:名詞,普通名詞,一般,*
+801
+
+# まだまだ should always be 2 tokens so that the correct pitch accents can be
+# assigned: ^ま!だ ^ま!だ
+まだまだ
+
+# Handled via counter suffix modification. Exclude from the dictionary so that
+# segmentation stays identical regardless of whether a boundary is forced (e.g.,
+# by whitespace or markup).
+1人
+1人1人
+2人
+一塁
+2塁
+二塁
+一、二塁
+
+# Archaic word "思い出で" / "おもいいで" (can still be read via "思い" + "出で").
+# Excluding it improves normalization for "思い出".
+思い出で
+思い出でれ
+思い出でりゃ
+思い出でよ
+思い出でろ
+思い出でよう
+思い出でよっ
+思い出でよふ
+思い出でる
+思い出でん
+
+# ==============================================================================
+# Excluded (surface, pron) pairs
+# ==============================================================================
+
+# Number prons handled by semiotics and sandhi; remove for segmentation and
+# pron subnode consistency.
+1	いっ
+一	いっ
+8	はっ
+八	はっ
+二十	にじゅっ
+二十	にじゅー
+二十	にじゅう
+三十	さんじゅっ
+三十	さんじゅー
+三十	さんじゅう
+四十	よんじゅっ
+四十	よんじゅー
+四十	よんじゅう
+五十	ごじゅっ
+五十	ごじゅー
+五十	ごじゅう
+六十	ろくじゅっ
+六十	ろくじゅー
+六十	ろくじゅう
+七十	ななじゅっ
+七十	ななじゅー
+七十	ななじゅう
+八十	はちじゅっ
+八十	はちじゅー
+八十	はちじゅう
+九十	きゅーじゅっ
+九十	きゅーじゅー
+九十	きゅーじゅう
+
+# Prefer えぬえちけー pron for NHK.
+NHK	えぬえいちけー
+
+# Drop letter-sequence reading for NISA (read as にーさ).
+NISA	えぬあいえすえー
+
+# Prefer separate "." and "com" for consistent segmentation.
+.com	どっとこむ
+
+# Discriminatory reading.
+聾話	つんぼばなし
+
+# Corrupted UniDic entries with dropped stem kanji (意志推量形):
+# orth=よふ (見る/ミヨー), こふ (明く/アコー), ろふ (有る/アロー),
+# plus archaic よふ -> ヨー (様/良い/酔う) that hijacks よふかし.
+よふ	みよー
+よふ	みよふ
+よふ	よー
+こふ	あこー
+こふ	あこふ
+ろふ	あろー
+ろふ	あろふ
+
+# Rare or noisy UniDic readings that override standard readings or
+# compositional fallback.
+権守	ごんもり
+三星	みほし
+秋月	しゅーげつ
+秋月	しゅうげつ
+美里	みり
+徳郎	よしお
+安県	あがた
+
+# Colloquial "*もん" variants of "*物" compounds (keep standard "*もの").
+洗い物	あらいもん
+建物	たてもん
+品物	しなもん
+生き物	いきもん
+男物	おとこもん
+下手物	げてもん
+生物	なまもん
+縫い物	ぬいもん
+ぺら物	ぺらもん
+ペラ物	ぺらもん
+
+# Split across the middle dot ("ル・ルー" -> "ル" + "・" + "ルー").
+ル・ルー	るるー

@@ -151,6 +151,31 @@ bool IsKanji(char32_t c) {
   return uscript_getScript(c, &err) == UScriptCode::USCRIPT_HAN;
 }
 
+bool ContainsNonKanaOrKanjiLetter(absl::string_view text) {
+  while (!text.empty()) {
+    std::size_t cp_len = 0;
+    const char32_t cp = DecodeUtf8(text, &cp_len);
+    text.remove_prefix(cp_len);
+    if ((U_GET_GC_MASK(cp) & U_GC_L_MASK) == 0) continue;
+    // Exempt native Japanese USCRIPT_COMMON letters: ー, 〆, 〼, 〱..〵,
+    // and halfwidth ｰ, ﾞ, ﾟ.
+    if (cp == U'ー' || cp == U'\u3006' || cp == U'\u303C' ||
+        (cp >= U'\u3031' && cp <= U'\u3035') || cp == U'\uFF70' ||
+        cp == U'\uFF9E' || cp == U'\uFF9F') {
+      continue;
+    }
+    // NOLINTNEXTLINE(google3-legacy-icu-errorcode)
+    UErrorCode err = UErrorCode::U_ZERO_ERROR;
+    const UScriptCode script = uscript_getScript(cp, &err);
+    if (script != UScriptCode::USCRIPT_KATAKANA &&
+        script != UScriptCode::USCRIPT_HIRAGANA &&
+        script != UScriptCode::USCRIPT_HAN) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool IsHiraganaYoon(char32_t c) {
   return c == U'ー' || c == U'ぁ' || c == U'ぃ' || c == U'ぅ' || c == U'ぇ' ||
          c == U'ぉ' || c == U'ゃ' || c == U'ゅ' || c == U'ょ' || c == U'ゎ';

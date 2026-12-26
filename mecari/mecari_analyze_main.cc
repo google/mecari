@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -129,16 +130,19 @@ template <typename AnalyzerT>
 absl::StatusOr<AnnotatedSentence> ProcessLineWithMarkupConstraints(
     const AnalyzerT& analyzer, const Config& config,
     const AnnotatedSentence& input) {
+  std::optional<AnnotatedSentence> transformed_input;
   typename AnalyzerT::lattice_type lattice;
   std::vector<typename AnalyzerT::NodeT*> nodes;
   if (!config.normalize_input && !config.ignore_markup_pitch_accent) {
     ABSL_ASSIGN_OR_RETURN(
         nodes, analyzer.Analyze(input, &lattice, /*diagnostics=*/nullptr));
   } else {
-    AnnotatedSentence transformed_input = NormalizeSentence(input);
-    if (config.ignore_markup_pitch_accent)
-      RemoveAccentMarkup(&transformed_input);
-    ABSL_ASSIGN_OR_RETURN(nodes, analyzer.Analyze(transformed_input, &lattice,
+    transformed_input =
+        config.normalize_input ? NormalizeSentence(input) : input;
+    if (config.ignore_markup_pitch_accent) {
+      RemoveAccentMarkup(&*transformed_input);
+    }
+    ABSL_ASSIGN_OR_RETURN(nodes, analyzer.Analyze(*transformed_input, &lattice,
                                                   /*diagnostics=*/nullptr));
   }
   if (config.predict_accents) {

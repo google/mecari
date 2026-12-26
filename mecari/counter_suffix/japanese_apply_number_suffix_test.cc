@@ -536,5 +536,151 @@ TEST_F(JapaneseApplyNumberSuffixTest, TenjiKanjiPowerAndSemioticSandhi) {
   }
 }
 
+TEST_F(JapaneseApplyNumberSuffixTest, TenjiMyriadPowersChouAndKei) {
+  counter_suffix::fbsproto::SuffixWordVerbalizerRules rules =
+      ParseTextProtoOrDie(R"pb(
+        general_category_rule {
+          category: DEFAULT_8
+          num_pron {
+            val: ICHI
+            sokuon: true
+            decimal_fraction_digits_count_lt: 2
+          }
+          num_pron {
+            val: HACHI
+            sokuon: true
+            decimal_fraction_digits_count_lt: 2
+          }
+          num_pron { val: JYUU sokuon: true }
+        }
+        unidic_category_rule {
+          category: "京"
+          num_pron {
+            val: ICHI
+            sokuon: true
+            decimal_fraction_digits_count_lt: 2
+          }
+          num_pron {
+            val: ROKU
+            sokuon: true
+            decimal_fraction_digits_count_lt: 2
+          }
+          num_pron {
+            val: HACHI
+            sokuon: true
+            decimal_fraction_digits_count_lt: 2
+          }
+          num_pron { val: JYUU sokuon: true }
+          num_pron { val: HYAKU sokuon: true }
+        }
+      )pb");
+  SuffixWordMapBuilder map_builder{PronType::kTenji};
+  map_builder.Add("兆", "ちょー", "", "", "");
+  map_builder.Add("京", "けい", "京", "", "");
+  const SuffixWordVerbalizer verbalizer(
+      BuildData(map_builder, rules, PronType::kTenji));
+  ABSL_ASSERT_OK(verbalizer.status());
+
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("1兆"));
+    InsertNode(&lattice, 0, 1, "いち", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "ちょー");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "1 いち 0 1 INTEGER\n"
+              "1 いっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "兆 ちょー 1 2\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("8兆"));
+    InsertNode(&lattice, 0, 1, "はち", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "ちょー");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "8 はち 0 1 INTEGER\n"
+              "8 はっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "兆 ちょー 1 2\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("10兆"));
+    InsertNode(&lattice, 0, 2, "じゅー", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 2, 3, "ちょー");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "10 じゅー 0 2 INTEGER\n"
+              "10 じゅっ 0 2 COUNTER_SANDHI_NUM INTEGER\n"
+              "兆 ちょー 2 3\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("40兆"));
+    InsertNode(&lattice, 0, 2, "よん じゅー", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 2, 3, "ちょー");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "40 よん じゅー 0 2 INTEGER\n"
+              "40 よん じゅっ 0 2 COUNTER_SANDHI_NUM INTEGER\n"
+              "兆 ちょー 2 3\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("1京"));
+    InsertNode(&lattice, 0, 1, "いち", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "けい");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "1 いち 0 1 INTEGER\n"
+              "1 いっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "京 けい 1 2\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("6京"));
+    InsertNode(&lattice, 0, 1, "ろく", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "けい");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "6 ろく 0 1 INTEGER\n"
+              "6 ろっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "京 けい 1 2\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("8京"));
+    InsertNode(&lattice, 0, 1, "はち", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "けい");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "8 はち 0 1 INTEGER\n"
+              "8 はっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "京 けい 1 2\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("10京"));
+    InsertNode(&lattice, 0, 2, "じゅー", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 2, 3, "けい");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "10 じゅー 0 2 INTEGER\n"
+              "10 じゅっ 0 2 COUNTER_SANDHI_NUM INTEGER\n"
+              "京 けい 2 3\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("100京"));
+    InsertNode(&lattice, 0, 3, "ひゃく", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 3, 4, "けい");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, PronType::kTenji, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "100 ひゃく 0 3 INTEGER\n"
+              "100 ひゃっ 0 3 COUNTER_SANDHI_NUM INTEGER\n"
+              "京 けい 3 4\n");
+  }
+}
+
 }  // namespace
 }  // namespace mecari

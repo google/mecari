@@ -32,6 +32,7 @@
 #include "gloop/thread/fiber/fiber.h"
 #include "gloop/thread/fiber/init-domain.h"
 #include "mecari/corpus.pb.h"
+#include "mecari/corpus/resegment_sentence.h"
 #include "mecari/corpus_format_flag.h"
 #include "mecari/filesystem.h"
 #include "mecari/importers/resegment_corpus.h"
@@ -52,9 +53,9 @@ ABSL_FLAG(
     "Whether to normalize the input (mecari::japanese_util::NormalizeInput).");
 ABSL_FLAG(std::string, corpus_summary_prefix, "",
           "Summary prefix for the output corpus");
-ABSL_FLAG(
-    bool, fail_on_error, false,
-    "If true, returns a non-zero exit code if alignment errors were present");
+ABSL_FLAG(bool, fail_on_error, false,
+          "On alignment errors, write only the .ltsv.failed file for the "
+          "affected output and exit with a non-zero status.");
 
 namespace mecari {
 namespace {
@@ -62,7 +63,19 @@ namespace {
 absl::Status WriteOutput(const TrainingCorpus& output_corpus,
                          const TrainingCorpus& import_failed,
                          absl::string_view output_path,
+                         absl::string_view failed_output_path,
                          CorpusFormat output_format, bool fail_on_error) {
+  if (fail_on_error && !import_failed.sentences().empty()) {
+    ABSL_RETURN_IF_ERROR(
+        io::SaveTrainingCorpusAsLTSV(failed_output_path, import_failed));
+    ABSL_ASSIGN_OR_RETURN(
+        std::string contents,
+        filesystem::GetContents(failed_output_path, /*is_binary=*/true));
+    std::cerr << "Some sentences in " << failed_output_path
+              << " failed to align:\n"
+              << contents;
+    return absl::UnknownError("Alignment failure");
+  }
   switch (output_format) {
     case CorpusFormat::LTSV:
       ABSL_RETURN_IF_ERROR(
@@ -72,57 +85,8 @@ absl::Status WriteOutput(const TrainingCorpus& output_corpus,
       ABSL_RETURN_IF_ERROR(io::SaveMcorpus(output_corpus, output_path));
       break;
   }
-  absl::string_view failed_path = output_path;
-  absl::ConsumeSuffix(&failed_path, ".mcorpus");
-  absl::ConsumeSuffix(&failed_path, ".ltsv");
-  const std::string failed_output_path =
-      absl::StrCat(failed_path, ".ltsv.failed");
-  ABSL_RETURN_IF_ERROR(io::SaveOrDeleteIfEmptyTrainingCorpusAsLTSV(
-      failed_output_path, import_failed));
-  if (fail_on_error && !import_failed.sentences().empty()) {
-    ABSL_ASSIGN_OR_RETURN(
-        std::string contents,
-        filesystem::GetContents(failed_output_path, /*is_binary=*/true));
-    std::cerr << "Some sentences in " << failed_output_path
-              << " failed to align:\n"
-              << contents;
-    return absl::UnknownError("Alignment failure");
-  }
-  return absl::OkStatus();
-}
-
-absl::Status WriteOutputToPathPrefix(const TrainingCorpus& output_corpus,
-                                     const TrainingCorpus& import_failed,
-                                     absl::string_view basename,
-                                     absl::string_view output_path_prefix,
-                                     CorpusFormat output_format,
-                                     bool fail_on_error) {
-  const std::string output_basename =
-      absl::StrCat(output_path_prefix, basename);
-  switch (output_format) {
-    case CorpusFormat::LTSV:
-      ABSL_RETURN_IF_ERROR(io::SaveTrainingCorpusAsLTSV(
-          absl::StrCat(output_basename, ".ltsv"), output_corpus));
-      break;
-    case CorpusFormat::MCORPUS:
-      ABSL_RETURN_IF_ERROR(io::SaveMcorpus(
-          output_corpus, absl::StrCat(output_basename, ".mcorpus")));
-      break;
-  }
-  const std::string failed_output_path =
-      absl::StrCat(output_basename, ".ltsv.failed");
-  ABSL_RETURN_IF_ERROR(io::SaveOrDeleteIfEmptyTrainingCorpusAsLTSV(
-      failed_output_path, import_failed));
-  if (fail_on_error && !import_failed.sentences().empty()) {
-    ABSL_ASSIGN_OR_RETURN(
-        std::string contents,
-        filesystem::GetContents(failed_output_path, /*is_binary=*/true));
-    std::cerr << "Some sentences in " << failed_output_path
-              << " failed to align:\n"
-              << contents;
-    return absl::UnknownError("Alignment failure");
-  }
-  return absl::OkStatus();
+  return io::SaveOrDeleteIfEmptyTrainingCorpusAsLTSV(failed_output_path,
+                                                     import_failed);
 }
 
 template <typename AnalyzerT>
@@ -176,30 +140,47 @@ absl::Status Process(const AnalyzerT& analyzer) {
       output_corpus.Clear();
       import_failed.Clear();
     }
+    const int output_start = output_corpus.sentences_size();
+    const int failed_start = import_failed.sentences_size();
+    ResegmentStats stats;
     ABSL_RETURN_IF_ERROR(import::ResegmentCorpus(
         analyzer, input_corpus,
         absl::StrCat(absl::GetFlag(FLAGS_corpus_summary_prefix), ":", basename),
-        &output_corpus, &import_failed));
+        &output_corpus, &import_failed, &stats));
 
     if (!absl::GetFlag(FLAGS_add_comment)) {
-      for (auto& sentence : *output_corpus.mutable_sentences())
-        sentence.mutable_tokens(0)->clear_summary();
+      for (int i = output_start; i < output_corpus.sentences_size(); ++i) {
+        output_corpus.mutable_sentences(i)->mutable_tokens(0)->clear_summary();
+      }
     }
 
-    LOG(INFO) << basename << ": converted " << output_corpus.sentences_size()
-              << ", failed " << import_failed.sentences_size();
+    std::string summary = absl::StrCat(
+        basename, ": converted ", output_corpus.sentences_size() - output_start,
+        ", failed ", import_failed.sentences_size() - failed_start);
+    if (stats.skipped_non_tenji > 0 || stats.relaxed_tenji_tokens > 0) {
+      absl::StrAppend(&summary, ", skipped_non_tenji ", stats.skipped_non_tenji,
+                      ", relaxed_tenji_tokens ", stats.relaxed_tenji_tokens);
+    }
+    LOG(INFO) << summary;
     if (absl::StderrThreshold() > absl::LogSeverityAtLeast::kInfo) {
-      std::cerr << basename << ": converted " << output_corpus.sentences_size()
-                << ", failed " << import_failed.sentences_size() << std::endl;
+      std::cerr << summary << std::endl;
     }
     if (output_path.empty()) {
-      ABSL_RETURN_IF_ERROR(WriteOutputToPathPrefix(
-          output_corpus, import_failed, basename, output_path_prefix,
-          output_format, fail_on_error));
+      const std::string shard_base = absl::StrCat(output_path_prefix, basename);
+      const absl::string_view extension =
+          output_format == CorpusFormat::LTSV ? ".ltsv" : ".mcorpus";
+      ABSL_RETURN_IF_ERROR(WriteOutput(output_corpus, import_failed,
+                                       absl::StrCat(shard_base, extension),
+                                       absl::StrCat(shard_base, ".ltsv.failed"),
+                                       output_format, fail_on_error));
     }
   }
   if (!output_path.empty()) {
-    return WriteOutput(output_corpus, import_failed, output_path, output_format,
+    absl::string_view failed_path = output_path;
+    absl::ConsumeSuffix(&failed_path, ".mcorpus");
+    absl::ConsumeSuffix(&failed_path, ".ltsv");
+    return WriteOutput(output_corpus, import_failed, output_path,
+                       absl::StrCat(failed_path, ".ltsv.failed"), output_format,
                        fail_on_error);
   }
 

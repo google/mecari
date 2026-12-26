@@ -1308,6 +1308,7 @@ cc_library(
         "//mecari/semiotic/japanese_monetary_data",
         "//mecari/semiotic/time_zone_data",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
         "@subako_nlp//subako_nlp/text_lattice:viterbi_decoder",
     ],
 )
@@ -1799,6 +1800,7 @@ cc_library(
     hdrs = ["uptraining.h"],
     deps = [
         ":base_analyzer",
+        ":base_japanese_analyzer",
         ":corpus_cc_proto",
         ":corpus_to_ltsv",
         ":filesystem",

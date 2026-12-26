@@ -725,5 +725,138 @@ TEST_F(JapaneseLatticePopulatorTest, TenjiPopulatesPureSubMyriadKanjiOnly) {
   }
 }
 
+TEST_F(JapaneseLatticePopulatorTest, PossessiveSOovGuard) {
+  JapaneseDictionaryBuilder builder;
+  ABSL_ASSERT_OK(builder.Add("obama", "おばま"));
+  ABSL_ASSERT_OK(builder.Add("café", "かふぇ"));
+  ABSL_ASSERT_OK(builder.Add("hi", "はい"));
+  ABSL_ASSERT_OK(builder.Add("what", "わっと"));
+  ABSL_ASSERT_OK(builder.Add("she", "しー"));
+  ABSL_ASSERT_OK(builder.Add("what's", "ほわっつ"));
+  ABSL_ASSERT_OK(builder.Add("she's", "しーず"));
+  ABSL_ASSERT_OK(builder.Add("O", "おー"));
+  ABSL_ASSERT_OK(builder.Add("'s", "ず"));
+  ABSL_ASSERT_OK(builder.Add("'s.", "ず"));
+  ABSL_ASSERT_OK(builder.Add("'", "くぉーと"));
+  ABSL_ASSERT_OK(builder.Add(".", "∅"));
+  ABSL_ASSERT_OK(builder.Add("s", "えす"));
+  BuildDictionary(builder);
+
+  MockTransliterations({
+      {"Obama's", {"おばまーず"}},
+      {"Filmmaker", {"ふぃるむめーかー"}},
+      {"Filmmaker's", {"ふぃっめーかーず"}},
+      {"A", {"えー"}},
+      {"A's", {"えーず"}},
+      {"O'Sullivan's", {"おさりばんず"}},
+      {"Sullivan", {"さりばん"}},
+  });
+
+  const auto has_node = [](const Lattice& lattice, absl::string_view surface,
+                           int begin, int end, bool require_unk = false) {
+    for (const Node& node : lattice.each_begin_node_in(0, lattice.size())) {
+      if (node.surface() == surface && node.begin() == begin &&
+          node.end() == end &&
+          (!require_unk || node.has_attribute(Node::UNK_NODE))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Title-case possessive with dictionary stem splits without merged OOV.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("Obama's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_FALSE(has_node(lattice, "Obama's", 0, 7));
+    EXPECT_TRUE(has_node(lattice, "Obama", 0, 5));
+    EXPECT_TRUE(has_node(lattice, "'s", 5, 7));
+  }
+
+  // Leading whitespace is preserved when PopulateFallback inserts the stem.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("hi Obama's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_FALSE(has_node(lattice, "Obama's", 2, 10));
+    EXPECT_TRUE(has_node(lattice, "Obama", 2, 8));
+    EXPECT_TRUE(has_node(lattice, "'s", 8, 10));
+  }
+
+  // Title-case possessive with OOV stem splits and transliterates stem only.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("Filmmaker's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_FALSE(has_node(lattice, "Filmmaker's", 0, 11));
+    EXPECT_TRUE(has_node(lattice, "Filmmaker", 0, 9, /*require_unk=*/true));
+    EXPECT_TRUE(has_node(lattice, "'s", 9, 11));
+  }
+
+  // Multi-byte UTF-8 Latin stem uses code-point length, not byte length.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("Café's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_FALSE(has_node(lattice, "Café's", 0, 6));
+    EXPECT_TRUE(has_node(lattice, "Café", 0, 4));
+    EXPECT_TRUE(has_node(lattice, "'s", 4, 6));
+  }
+
+  // Title-case dictionary contractions still match via case-folded lookup.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("What's She's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_TRUE(has_node(lattice, "What's", 0, 6));
+    EXPECT_TRUE(has_node(lattice, "She's", 6, 12));
+  }
+
+  // 3-code-point "A's" (when "A" is absent from the dictionary) and
+  // double-apostrophe "O'Sullivan's" are not blocked by the guard.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("A's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_TRUE(has_node(lattice, "A's", 0, 3, /*require_unk=*/true));
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("O'Sullivan's"));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_TRUE(has_node(lattice, "O'Sullivan's", 0, 12, /*require_unk=*/true));
+  }
+
+  // A longer "'s." token sharing the same start does not bypass the guard when
+  // "'s" is also present.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("Obama's."));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_FALSE(has_node(lattice, "Obama's", 0, 7));
+    EXPECT_TRUE(has_node(lattice, "Obama", 0, 5));
+    EXPECT_TRUE(has_node(lattice, "'s", 5, 7));
+    EXPECT_TRUE(has_node(lattice, "'s.", 5, 8));
+  }
+
+  // When "'s" is absent from the dictionary (even if "'s." is present), the
+  // guard does not suppress the merged OOV node.
+  {
+    JapaneseDictionaryBuilder no_s_builder;
+    ABSL_ASSERT_OK(no_s_builder.Add("obama", "おばま"));
+    ABSL_ASSERT_OK(no_s_builder.Add("'s.", "ず"));
+    ABSL_ASSERT_OK(no_s_builder.Add("'", "くぉーと"));
+    ABSL_ASSERT_OK(no_s_builder.Add("s", "えす"));
+    ABSL_ASSERT_OK(no_s_builder.Add(".", "∅"));
+    BuildDictionary(no_s_builder);
+
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("Obama's."));
+    ABSL_ASSERT_OK(MakePopulator(&lattice).PopulateNodes());
+    EXPECT_TRUE(has_node(lattice, "Obama's", 0, 7, /*require_unk=*/true));
+  }
+}
+
 }  // namespace
 }  // namespace mecari

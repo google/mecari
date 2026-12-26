@@ -26,6 +26,7 @@
 #include "gloop/thread/fiber/fiber.h"
 #include "gloop/thread/fiber/init-domain.h"
 #include "mecari/filesystem.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/importers/make_mecab_unidic_model.h"
 #include "mecari/japanese_lattice_populator_data_builder.h"
 #include "mecari/japanese_populator_resources_flags.h"
@@ -44,6 +45,9 @@ ABSL_FLAG(std::string, dictionaries, "",
 ABSL_FLAG(std::string, output, "", "output model");
 ABSL_FLAG(mecari::PronType, pron_type, mecari::PronType::kProns,
           "Pronunciation type: prons, readings, or tenji");
+ABSL_FLAG(std::string, excluded_entries_tsv, "",
+          "Comma-separated paths to TSV files of UniDic entries to exclude "
+          "when --dictionaries is empty (surface or surface<TAB>pron).");
 
 namespace mecari {
 namespace {
@@ -53,6 +57,13 @@ using ::subako_nlp::CreateVectorFromFlatBufferBuilder;
 absl::Status Run() {
   const PronType pron_type = absl::GetFlag(FLAGS_pron_type);
   const std::string dictionaries = absl::GetFlag(FLAGS_dictionaries);
+  import::DictionaryExcludeList excluded_entries;
+  if (dictionaries.empty()) {
+    ABSL_ASSIGN_OR_RETURN(excluded_entries,
+                          import::LoadDictionaryExcludeList(
+                              absl::GetFlag(FLAGS_excluded_entries_tsv),
+                              /*allow_surface_only=*/true));
+  }
   const std::string pron_aligner_data_path =
       absl::GetFlag(FLAGS_pron_aligner_data_path);
   std::optional<japanese_pron_aligner::OwnedPronAlignerData> pron_aligner_data;
@@ -68,12 +79,12 @@ absl::Status Run() {
                           japanese_pron_aligner::LoadPronAlignerDataFromFile(
                               pron_aligner_data_path));
   }
-  ABSL_ASSIGN_OR_RETURN(auto model_data,
-                        MakeMecabUnidicModel(absl::GetFlag(FLAGS_unidic_dir),
-                                             pron_type, dictionaries,
-                                             pron_aligner_data.has_value()
-                                                 ? &pron_aligner_data->data()
-                                                 : nullptr));
+  ABSL_ASSIGN_OR_RETURN(
+      auto model_data,
+      MakeMecabUnidicModel(
+          absl::GetFlag(FLAGS_unidic_dir), pron_type, dictionaries,
+          pron_aligner_data.has_value() ? &pron_aligner_data->data() : nullptr,
+          excluded_entries.empty() ? nullptr : &excluded_entries));
 
   flatbuffers::FlatBufferBuilder fbb;
   ABSL_ASSIGN_OR_RETURN(

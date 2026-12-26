@@ -18,6 +18,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "flatbuffers/flatbuffer_builder.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
 #include "mecari/pron_type.h"
 
@@ -28,10 +29,14 @@ struct MakeMecabUnidicModelResult {
   flatbuffers::FlatBufferBuilder transition_matrix;
 };
 
+// Builds MeCab dictionary and transition-matrix FlatBuffers from `unidic_dir`.
+// When `dictionary_paths` is empty, imports UniDic directly and applies
+// `excluded_entries` (ignored when `dictionary_paths` is non-empty).
 absl::StatusOr<MakeMecabUnidicModelResult> MakeMecabUnidicModel(
     absl::string_view unidic_dir, PronType pron_type,
     absl::string_view dictionary_paths,
-    const japanese_pron_aligner::PronAlignerData* pron_aligner_data = nullptr);
+    const japanese_pron_aligner::PronAlignerData* pron_aligner_data = nullptr,
+    const import::DictionaryExcludeList* excluded_entries = nullptr);
 
 }  // namespace mecari
 

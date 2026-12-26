@@ -46,6 +46,7 @@
 #include "mecari/counter_suffix/suffix_word_verbalizer.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer.lite.fbs.h"
 #include "mecari/filesystem.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/importers/import.h"
 #include "mecari/io.h"
 #include "mecari/japanese_analyzer_populator_only.h"
@@ -85,6 +86,9 @@ ABSL_FLAG(std::size_t, min_compound_length, 1,
           "Entries below this length are always imported as single words.");
 ABSL_FLAG(mecari::PronType, pron_type, mecari::PronType::kProns,
           "Pronunciation type: prons, readings, or tenji");
+ABSL_FLAG(std::string, excluded_entries_tsv, "",
+          "Comma-separated paths to TSV files of excluded Mozc "
+          "(surface<TAB>pron) entries.");
 
 namespace mecari {
 namespace {
@@ -426,7 +430,8 @@ bool TrySplitCompound(const Token* entry,
 }
 
 bool IsValidEntry(const Token& entry,
-                  absl::flat_hash_set<std::string>& dup_token) {
+                  const absl::flat_hash_set<std::string>& dup_token,
+                  const import::DictionaryExcludeList& excluded_entries) {
   if (dup_token.contains(import::GetTokenKey(entry))) return false;
 
   const std::string concatenated_pron = import::ConcatProns(entry);
@@ -452,195 +457,18 @@ bool IsValidEntry(const Token& entry,
 
   // NB: ASCII entries have been de-capitalized by this point when loading the
   // dictionary in `NormalizeDictionarySurface`.
-  static const auto* const kExcluded =
-      new absl::flat_hash_set<std::pair<absl::string_view, absl::string_view>>{
-          // Exclude some archaic/rare forms that would otherwise become
-          // training
-          // examples without context.
-          {"五月五日", "さつきいつか"},
-          {"三月十日", "みつきとーか"},
-          {"三月十日", "みつきとおか"},
-          {"十月九日", "とつきここのか"},
-          {"メダル数", "めだるす"},
-
-          // 岩美町 -- いわみちょう is the correct pronunciation
-          // https://ja.wikipedia.org/wiki/%E5%B2%A9%E7%BE%8E%E7%94%BA
-          {"岩美町", "いわみまち"},
-
-          // まだまだ should always be 2 tokens, so that the correct
-          // pitch accents can be assigned: ^ま!だ ^ま!だ
-          {"まだまだ", "まだまだ"},
-
-          // This is a correct pronunciation but we prefer じっぱ or じゅっぱ.
-          {"十羽", "じゅーわ"},
-          {"十羽", "じゅうわ"},
-
-          // We prefer えぬえちけー
-          {"NHK", "えぬえいちけー"},
-          {"NHK", "えぬえっちけー"},
-          {"NHKラジオ", "えぬえいちけーらじお"},
-
-          // Not longvowelized correctly
-          {"聖☆おにいさん", "せいんとおにいさん"},
-          {"関ジャニ∞", "かんじゃにえいと"},
-
-          // This is a Japanese composer's name:
-          // 宮崎道 みやざきみち https://ja.wikipedia.org/wiki/宮崎道_(作曲家)
-          //
-          // However, without context, this can also be the name of a highway:
-          // 宮崎道 みやざきどー https://ja.wikipedia.org/wiki/宮崎自動車道
-          //
-          // Without context, we prefer the highway name, so we exclude the
-          // composer name here.
-          {"宮崎道", "みやざきみち"},
-
-          // We prefer えーぽんど
-          {"英ポンド", "いぎりすぽんど"},
-
-          // We prefer きろわっとじ over きろわっとあわー
-          {"kWとkWh", "きろわっとときろわっとあわー"},
-
-          // Prefer うぇーぶ (from UniDic) over うえーぶ
-          {"WAVE", "うえーぶ"},
-          {"wave", "うえーぶ"},
-          {"J-WAVE", "じぇーうえーぶ"},
-
-          // entry: Prefer えんとりー from UniDic over えんとり
-          {"WAVE", "えんとり"},
-
-          // Prefer "SSD" rather than "Solid State Drive".
-          {"SSD", "そりっどすてーとどらいぶ"},
-
-          // Prefer unabbreviated えあびーあんどびー
-          {"Airbnb", "えあびー"},
-
-          // Prefer こすとこ_0
-          {"costco", "かすこ"},
-          {"costco", "こすこ"},
-          {"COSTCO", "こすとこ"},
-
-          // Date pronunciations                // preferred
-          {"四月八日", "しがつはちにち"},          // しがつ よーか
-          {"十一月九日", "じゅーいちがつくにち"},  // じゅーいちがつ ここのか
-          {"十一月九日", "じゅういちがつくにち"},
-
-          // These are all compounds 菅原 + 町.
-          // We prefer the more common すがはらちょー
-          {"菅原町", "すがはらまち"},
-          {"菅原町", "すがわらまち"},
-          {"菅原町", "すがわらちょー"},
-
-          // We prefer あっぷる てぃーびー
-          {"AppleTV", "あっぷるてれび"},
-
-          // Exclude some wrong or less common prons.
-          {"日", "ひび"},
-          {"江田駅", "こーだえき"},        // correct: えだえき
-          {"近田雄一", "こんだゆーいち"},  // more common: ちかだゆーいち
-          {"佐川町", "さがわまち"},        // correct: さかわちょー
-          {"北栄町", "ほくえーまち"},      // correct: ほくえーちょー
-          {"その人は昔",
-           "こころのすてれおそのひとはむかしとうきょうのそらのしたで"},
-          {"ALEX", "あれく"},
-          {"alex", "あれく"},
-          {"audacious", "おーでぃしゃす"},
-          {"alors", "からーず"},
-          {"bag", "ぶらっく"},
-          {"bing", "びーいんぐ"},
-          {"CASCAVEL", "かすかゔぇう"},  // correct: かすかゔぇる
-          {"cascavel", "かすかゔぇう"},
-          // Prefer ちゃん_1 from person_names.ltsv / Mozc over ちゃーん_1 /
-          // ちゃんぐ.
-          {"CHANG", "ちゃーん"},
-          {"chang", "ちゃーん"},
-          {"chang", "ちゃんぐ"},
-          {"chole", "えこーる"},
-          {"debugging", "でばっぐ"},
-          {"FFFFF", "えふふぁいぶ"},
-          {"files", "ふぁいる"},
-          {"giant", "じゃいあんつ"},  // correct: じゃいあんと
-          {"GION", "じおん"},
-          {"gion", "じおん"},
-          {"HAMA", "はんま"},
-          {"hama", "はんま"},
-          {"ITS", "あいてぃえす"},  // correct: あいてぃーえす
-          {"jully", "じゅりー"},    // correct: じゅりー
-          {"KLEIN", "くれーん"},
-          {"klein", "くれーん"},
-          {"Manuals", "まにゅある"},
-          {"maker", "まーかー"},
-          {"markets", "まーけっと"},
-          {"modernization",
-           "もだないぜーしょん"},  // もだにぜーしょん for the en-US spelling.
-          {"naver", "ねーばー"},   // https://ja.wikipedia.org/wiki/naver
-          {"narcissu", "なるきっそす"},
-          {"PCAP", "きゃっぷ"},
-          {"REFERENCE", "りふぁれんす"},
-          {"reference", "りふぁれんす"},
-          {"references", "りふぁれんす"},
-          {"RIGHT", "りーる"},
-          {"RRR", "あーる"},
-          {"right", "りーる"},
-          {"rush", "りらっしゅ"},
-          {"salle", "さる"},
-          {"SALT", "せーる"},
-          {"specifications", "さいず"},
-          // Prefer un-elongated とれいん_2 / とれいんず_2 from en.ltsv.
-          {"TRAIN", "とれーん"},
-          {"train", "とれーん"},
-          {"TRAINS", "とれーんず"},
-          {"trains", "とれーんず"},
-          {"TTT", "てぃー"},
-          {"ttt", "てぃー"},
-          {"tttttan", "たん"},
-          {"verbatim", "ばーべーたむ"},
-          {"wechat", "うぃちゃっと"},
-          {"WeChat", "うぃちゃっと"},
-          {"XX", "えっくす"},
-          {"yuko", "ゆーこ"},
-          {"オスマン朝", "おすまんとも"},
-          {"ポルトガル領インド", "または"},
-          {"ハレ晴レユカイ", "はれはれれゆかい"},
-          {"西11号北", "にしじっいちごーきた"},
-          {"西11号北", "にしじっいちごうきた"},
-          {"富士山本宮浅間大社", "ぐじさんほんぐせんげんたいしゃ"},
-          {"三洋テクノソリューションズ鳥取", "さんよーでんきかぶしきかいしゃ"},
-          {"三洋テクノソリューションズ鳥取", "さんようでんきかぶしきかいしゃ"},
-          {"鯨偶蹄目", "くじらぐーてーもくげーぐーてーもく"},
-          {"鯨偶蹄目", "くじらぐうていもくげいぐうていもく"},
-          {"選挙人", "せんきょじん"},
-          {"東口順昭", "ひがしぐちじゅんしょー"},
-          {"東口順昭", "ひがしぐちじゅんしょう"},
-          {"クルマ好き", "くるますき"},
-          {"東横店", "ひがしよこてん"},
-          {"空が青い", "そらがおい"},
-          {"駅前通", "えきまえどー"},  // causes bad tokenization of 駅前通り
-          {"駅前通", "えきまえどお"},
-          {"松屋町筋", "まっちゃまちすじ"},  // correct: まつやまちすじ
-          {"流水", "ながみ"},                // prefer りゅーすい from UniDic
-          {"周囲", "しゆうい"},              // prefer しゅうい from UniDic
-          {"周囲", "しゆーい"},              // prefer しゅーい from UniDic
-          {"稲荷", "とーか"},                // prefer いなり from UniDic
-          {"稲荷", "とうか"},                // prefer いなり from UniDic
-          {"羽片", "はがた"},                // prefer うへん from UniDic
-          {"勘平", "かんぴら"},              // prefer かんぺー from UniDic
-          {"嘉平", "かびら"},                // prefer かへー from UniDic
-          {"早尾", "わさじり"},              // prefer compositional はやお
-          {"五大", "いつひろ"},              // prefer ごだい from UniDic
-          {"牛堂", "ごどー"},                // prefer compositional ぎゅーどー
-          {"牛堂", "ごどう"},                // prefer compositional ぎゅーどー
-          {"正三", "しょーそー"},            // prefer しょーざん/しょーぞー
-          {"正三", "しょうそう"},            // prefer しょーざん/しょーぞー
-          {"重慶", "しげよし"},              // prefer じゅーけー from UniDic
-          {"重慶", "たーちん"},    // Daqing misreading; prefer じゅーけー
-          {"艦娘", "かんむすめ"},  // prefer かんむす from named_ent.ltsv
-  };
-  if (kExcluded->contains({entry.surface(), concatenated_pron})) return false;
+  if (excluded_entries.Contains(entry.surface(), concatenated_pron)) {
+    return false;
+  }
 
   return true;
 }
 
 void Run() {
+  const auto excluded_entries = import::LoadDictionaryExcludeList(
+      absl::GetFlag(FLAGS_excluded_entries_tsv), /*allow_surface_only=*/false);
+  QCHECK_OK(excluded_entries);
+
   const TextDictionary base_dictionary =
       io::LoadTextDictionaryFromFile(absl::GetFlag(FLAGS_base_dictionary))
           .value();
@@ -679,9 +507,10 @@ void Run() {
     }
   }
 
-  const auto is_valid_as_dic = [&dup_token](const Token& entry) {
-    return IsValidEntry(entry, dup_token);
-  };
+  const auto is_valid_as_dic =
+      [&dup_token, &excluded_entries = *excluded_entries](const Token& entry) {
+        return IsValidEntry(entry, dup_token, excluded_entries);
+      };
 
   DictionaryLengthMap dic_length_map;
   {

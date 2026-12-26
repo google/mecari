@@ -426,7 +426,8 @@ void DetectDecimals(const TextSlice& text, KanjiNumbersMode kanji_numbers_mode,
   for (int i = 1; i < num_spans.size(); ++i) {
     auto& num_span = num_spans[i];
     if (kanji_numbers_mode == KanjiNumbersMode::kPureSubMyriadOnly &&
-        num_span.has_kanji()) {
+        num_span.has_kanji() &&
+        (num_span.has_kanji_power || num_span.prev_code_point(text) != U'・')) {
       decimal_fracs[i] = -1;
       continue;
     }
@@ -455,8 +456,8 @@ void DetectDecimals(const TextSlice& text, KanjiNumbersMode kanji_numbers_mode,
     auto& num_span = num_spans[i];
     auto& next_num_span = num_spans[i + 1];
     const bool is_decimal_int_span =
-        !(kanji_numbers_mode == KanjiNumbersMode::kPureSubMyriadOnly &&
-          num_span.has_kanji()) &&
+        (kanji_numbers_mode != KanjiNumbersMode::kPureSubMyriadOnly ||
+         num_span.has_kanji() == next_num_span.has_kanji()) &&
         num_span.verbalizable_as_cardinal() &&
         // Is not a decimal fraction span:
         decimal_fracs[i] == -1 &&

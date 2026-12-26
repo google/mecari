@@ -208,8 +208,11 @@ class Converter {
           fbsproto::SuffixWordVerbalizerRules::ExceptionRule>& proto) {
     std::vector<Offset<ExceptionRuleMapping>> mappings;
     for (std::size_t i = 0; i < proto.size(); i++) {
-      if (proto[i].suf().empty())
-        return absl::InvalidArgumentError("exception_rule.suf cannot be empty");
+      if (proto[i].suf().empty() && proto[i].suf_with_pron().empty()) {
+        return absl::InvalidArgumentError(
+            "exception_rule.suf and exception_rule.suf_with_pron cannot both "
+            "be empty");
+      }
       for (const auto& key : proto[i].suf())
         mappings.push_back(CreateExceptionRuleMapping(fbb_, From(key), i));
       for (const fbsproto::SuffixWordVerbalizerRules::SufWithPron&

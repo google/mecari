@@ -23,6 +23,7 @@
 #include "absl/strings/str_cat.h"
 #include "gloop/base/init_google.h"
 #include "mecari/corpus.pb.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/importers/import.h"
 #include "mecari/io.h"
 #include "mecari/pron_converter/pron_aligner_data_file_loader.h"
@@ -35,12 +36,19 @@ ABSL_FLAG(std::string, pron_aligner_data_path, "",
 ABSL_FLAG(std::string, output, "", "output mecari text dictionary file.");
 ABSL_FLAG(mecari::PronType, pron_type, mecari::PronType::kProns,
           "Pronunciation type: prons, readings, or tenji");
+ABSL_FLAG(std::string, excluded_entries_tsv, "",
+          "Comma-separated paths to TSV files of UniDic entries to exclude "
+          "(surface or surface<TAB>pron).");
 
 namespace mecari {
 namespace {
 
 absl::Status Run() {
   const PronType pron_type = absl::GetFlag(FLAGS_pron_type);
+  ABSL_ASSIGN_OR_RETURN(const import::DictionaryExcludeList excluded_entries,
+                        import::LoadDictionaryExcludeList(
+                            absl::GetFlag(FLAGS_excluded_entries_tsv),
+                            /*allow_surface_only=*/true));
   std::optional<japanese_pron_aligner::OwnedPronAlignerData> pron_aligner_data;
   if (pron_type != PronType::kReadings) {
     const std::string pron_aligner_data_path =
@@ -58,7 +66,8 @@ absl::Status Run() {
   ABSL_RETURN_IF_ERROR(import::LoadUnidicDictionary(
       absl::StrCat(absl::GetFlag(FLAGS_unidic_dir), "/lex.csv"), pron_type,
       &unidic_dictionary,
-      pron_aligner_data.has_value() ? &pron_aligner_data->data() : nullptr));
+      pron_aligner_data.has_value() ? &pron_aligner_data->data() : nullptr,
+      &excluded_entries));
   ABSL_RETURN_IF_ERROR(io::SaveTextDictionaryAsLTSV(absl::GetFlag(FLAGS_output),
                                                     unidic_dictionary));
   LOG(INFO) << "Imported " << unidic_dictionary.entries_size()

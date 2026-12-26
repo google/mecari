@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "mecari/analyzer_diagnostics.h"
 #include "mecari/base_analyzer.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer.h"
@@ -75,7 +76,10 @@ class BaseJapaneseAnalyzer : public BaseAnalyzer<LatticeT> {
   // Populates nodes. lattice->SetText() must be called in advance.
   absl::Status PopulateNodes(LatticeT* lattice,
                              AnalyzerDiagnostics* diagnostics) const override {
-    return BuildLatticePopulator(lattice, diagnostics).PopulateNodes();
+    auto lattice_populator = BuildLatticePopulator(lattice, diagnostics);
+    ABSL_RETURN_IF_ERROR(lattice_populator.PopulateNodes());
+    ABSL_RETURN_IF_ERROR(lattice_populator.PostProcess());
+    return lattice_populator.MakeTraversable();
   }
 
   virtual absl::Status PredictAccents(LatticeT* lattice,

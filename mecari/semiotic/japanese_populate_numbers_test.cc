@@ -225,5 +225,207 @@ TEST(JapanesePopulateNumbersTest, TenjiPureSubMyriadKanjiNumbers) {
   }
 }
 
+TEST(JapanesePopulateNumbersTest, TenjiIssenAdjacentToMyriadPower) {
+  auto populate = [](const char* text) {
+    Lattice lattice;
+    ABSL_EXPECT_OK(lattice.SetText(text));
+    PopulateNumbers(&lattice, PronType::kTenji,
+                    KanjiNumbersMode::kPureSubMyriadOnly);
+    return lattice.DebugString();
+  };
+
+  EXPECT_EQ(populate("1000万"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いっせん_3 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("1000萬"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いっせん_3 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("1,000億"),
+            "1,000 せん_1 0 5 UNK INTEGER\n"
+            "1,000 いっせん_3 0 5 UNK INTEGER\n"
+            "1,000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 5 UNK DIGITS\n"
+            "1,000 いち_2 れい_1 れい_1 れい_1 0 5 UNK DIGITS_ZERO_REI\n"
+            "1,000 いち_2 まる_0 まる_0 まる_0 0 5 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("2万1000"),
+            "2 に_1 0 1 UNK INTEGER\n"
+            "2 にー_1 0 1 UNK DIGITS\n"
+            "1000 せん_1 2 6 UNK INTEGER\n"
+            "1000 いっせん_3 2 6 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 2 6 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("十万1000"),
+            "十 じゅー_1 0 1 UNK INTEGER\n"
+            "1000 せん_1 2 6 UNK INTEGER\n"
+            "1000 いっせん_3 2 6 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 2 6 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("1000兆"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いっせん_3 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("1000京"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いっせん_3 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+  // Words starting with 京 (e.g. 1000京都) keep せん alongside いっせん.
+  EXPECT_EQ(populate("1000京都"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いっせん_3 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+  // Non-numeric words ending with 京/兆 and standalone 1000 emit only せん.
+  EXPECT_EQ(populate("東京1000円"),
+            "1000 せん_1 2 6 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 2 6 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("前兆1000"),
+            "1000 せん_1 2 6 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 2 6 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n");
+  EXPECT_EQ(populate("1000円"),
+            "1000 せん_1 0 4 UNK INTEGER\n"
+            "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+            "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+            "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n");
+}
+
+TEST(JapanesePopulateNumbersTest, TenjiKanjiMiddleDotDecimals) {
+  {
+    // Both the DECIMAL node and the separate [二][・][二六] path remain in the
+    // lattice so event names like 二・二六事件 can stay split.
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("二・二六事件"));
+    lattice.Insert(1, 2)->set_pron("sil-s");
+    lattice.Insert(4, 6)->set_pron("じけん");
+    PopulateNumbers(&lattice, PronType::kTenji,
+                    KanjiNumbersMode::kPureSubMyriadOnly);
+    EXPECT_EQ(lattice.DebugString(),
+              "二・二六 にー_1 てん_0 にー_1 ろく_2 0 4 UNK DECIMAL\n"
+              "二 に_1 0 1 UNK INTEGER\n"
+              "二 にー_1 0 1 UNK DIGITS\n"
+              "・ sil-s 1 2\n"
+              "二六 に_1 じゅー_1 ろく_2 2 4 UNK INTEGER\n"
+              "二六 にー_1 ろく_2 2 4 UNK DIGITS\n"
+              "事件 じけん 4 6\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("六十六・五"));
+    lattice.Insert(3, 4)->set_pron("sil-s");
+    PopulateNumbers(&lattice, PronType::kTenji,
+                    KanjiNumbersMode::kPureSubMyriadOnly);
+    EXPECT_EQ(lattice.DebugString(),
+              "六十六・五 ろく_2 じゅー_1 ろく_2 てん_0 ご_1 0 5 UNK DECIMAL\n"
+              "六十六 ろく_2 じゅー_1 ろく_2 0 3 UNK INTEGER\n"
+              "・ sil-s 3 4\n"
+              "五 ご_1 4 5 UNK INTEGER\n"
+              "五 ごー_1 4 5 UNK DIGITS\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("〇・〇五"));
+    lattice.Insert(1, 2)->set_pron("sil-s");
+    PopulateNumbers(&lattice, PronType::kTenji,
+                    KanjiNumbersMode::kPureSubMyriadOnly);
+    EXPECT_EQ(lattice.DebugString(),
+              "〇・〇五 れい_1 てん_0 れい_1 ごー_1 0 4 UNK DECIMAL\n"
+              "〇・〇五 れい_1 てん_0 れい_1 ご_1 0 4 UNK DECIMAL_S\n"
+              "〇 ぜろ_1 0 1 UNK INTEGER\n"
+              "〇 れい_1 0 1 UNK DIGITS_ZERO_REI\n"
+              "〇 まる_0 0 1 UNK DIGITS_ZERO_MARU\n"
+              "・ sil-s 1 2\n"
+              "〇五 ぜろ_1 ごー_1 2 4 UNK DIGITS\n"
+              "〇五 ぜろ_1 ご_1 2 4 UNK DIGITS_S\n"
+              "〇五 れい_1 ごー_1 2 4 UNK DIGITS_ZERO_REI\n"
+              "〇五 れい_1 ご_1 2 4 UNK DIGITS_ZERO_REI_S\n"
+              "〇五 まる_0 ごー_1 2 4 UNK DIGITS_ZERO_MARU\n"
+              "〇五 まる_0 ご_1 2 4 UNK DIGITS_ZERO_MARU_S\n");
+  }
+}
+
+TEST(JapanesePopulateNumbersTest, NonTenjiModesSkipTenjiSpecificCandidates) {
+  for (const PronType pron_type : {PronType::kProns, PronType::kReadings}) {
+    // 1000 adjacent to a myriad power does not emit いっせん in non-Tenji
+    // modes.
+    {
+      Lattice lattice;
+      ABSL_ASSERT_OK(lattice.SetText("1000万"));
+      PopulateNumbers(&lattice, pron_type,
+                      KanjiNumbersMode::kPureSubMyriadOnly);
+      EXPECT_EQ(
+          lattice.DebugString(),
+          pron_type == PronType::kProns
+              ? "1000 せん_1 0 4 UNK INTEGER\n"
+                "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+                "1000 いち_2 れー_1 れー_1 れー_1 0 4 UNK DIGITS_ZERO_REI\n"
+                "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n"
+                "1000 わん_1 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS_EN\n"
+              : "1000 せん_1 0 4 UNK INTEGER\n"
+                "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS\n"
+                "1000 いち_2 れい_1 れい_1 れい_1 0 4 UNK DIGITS_ZERO_REI\n"
+                "1000 いち_2 まる_0 まる_0 まる_0 0 4 UNK DIGITS_ZERO_MARU\n"
+                "1000 わん_1 ぜろ_1 ぜろ_1 ぜろ_1 0 4 UNK DIGITS_EN\n");
+    }
+    {
+      Lattice lattice;
+      ABSL_ASSERT_OK(lattice.SetText("2万1000"));
+      PopulateNumbers(&lattice, pron_type,
+                      KanjiNumbersMode::kPureSubMyriadOnly);
+      EXPECT_EQ(
+          lattice.DebugString(),
+          pron_type == PronType::kProns
+              ? "2 に_1 0 1 UNK INTEGER\n"
+                "2 にー_1 0 1 UNK DIGITS\n"
+                "2 つー_1 0 1 UNK DIGITS_EN\n"
+                "1000 せん_1 2 6 UNK INTEGER\n"
+                "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+                "1000 いち_2 れー_1 れー_1 れー_1 2 6 UNK DIGITS_ZERO_REI\n"
+                "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n"
+                "1000 わん_1 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS_EN\n"
+              : "2 に_1 0 1 UNK INTEGER\n"
+                "2 にー_1 0 1 UNK DIGITS\n"
+                "2 つー_1 0 1 UNK DIGITS_EN\n"
+                "1000 せん_1 2 6 UNK INTEGER\n"
+                "1000 いち_2 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS\n"
+                "1000 いち_2 れい_1 れい_1 れい_1 2 6 UNK DIGITS_ZERO_REI\n"
+                "1000 いち_2 まる_0 まる_0 まる_0 2 6 UNK DIGITS_ZERO_MARU\n"
+                "1000 わん_1 ぜろ_1 ぜろ_1 ぜろ_1 2 6 UNK DIGITS_EN\n");
+    }
+    // Kanji middle-dot decimals do not dual-populate individual INTEGER/DIGITS
+    // nodes in non-Tenji modes.
+    {
+      Lattice lattice;
+      ABSL_ASSERT_OK(lattice.SetText("二・二六事件"));
+      lattice.Insert(0, 1)->set_pron("に");
+      lattice.Insert(1, 2)->set_pron("sil-s");
+      lattice.Insert(2, 4)->set_pron("にろく");
+      lattice.Insert(4, 6)->set_pron("じけん");
+      PopulateNumbers(&lattice, pron_type,
+                      KanjiNumbersMode::kPureSubMyriadOnly);
+      EXPECT_EQ(lattice.DebugString(),
+                "二 に 0 1\n"
+                "二・二六 にー_1 てん_0 にー_1 ろく_2 0 4 UNK DECIMAL\n"
+                "・ sil-s 1 2\n"
+                "二六 にろく 2 4\n"
+                "事件 じけん 4 6\n");
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mecari

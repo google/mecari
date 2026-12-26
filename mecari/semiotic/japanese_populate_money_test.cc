@@ -280,5 +280,22 @@ TEST(JapanesePopulateMoneyTest,
             " MONEY_WITH_COUNTRY_AS_DECIMAL\n");
 }
 
+TEST(JapanesePopulateMoneyTest, ReadingsSandhi) {
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("$3.2"));
+    PopulateMoney(&lattice, PronType::kReadings);
+    EXPECT_EQ(lattice.DebugString(),
+              "$3.2 さん_0 どる_1 に_1 じゅっ_1 せんと_0 0 4 UNK MONEY\n"
+              "$3.2 さん_0 てん_0 に_1 どる_1 0 4 UNK MONEY_AS_DECIMAL\n");
+  }
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("£10"));
+    PopulateMoney(&lattice, PronType::kReadings);
+    EXPECT_EQ(lattice.DebugString(), "£10 じゅっ_1 ぽんど_1 0 3 UNK MONEY\n");
+  }
+}
+
 }  // namespace
 }  // namespace mecari

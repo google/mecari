@@ -17,7 +17,7 @@
 
 #include "absl/status/statusor.h"
 #include "flatbuffers/flatbuffer_builder.h"
-#include "mecari/base_analyzer.h"
+#include "mecari/base_japanese_analyzer.h"
 #include "mecari/corpus.pb.h"
 #include "mecari/japanese_lattice_mecari.h"
 #include "mecari/lexicon/japanese_lexicon.h"
@@ -49,7 +49,7 @@ absl::StatusOr<Inputs> Prepare(const TrainerSpec& spec);
 // Aligns the original pitch annotations using the updated path scorer. Applies
 // the same failure policy as Prepare, including for dedicated pitch corpora.
 absl::StatusOr<TrainingCorpus> ResegmentPitchExamples(
-    const BaseAnalyzer<JapaneseLatticeMecari>& analyzer,
+    const BaseJapaneseAnalyzer<JapaneseLatticeMecari>& analyzer,
     const TrainingCorpus& corpus, const TrainerSpec& spec, bool is_test);
 
 }  // namespace mecari::uptraining

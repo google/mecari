@@ -21,11 +21,14 @@ package(
     default_visibility = ["//visibility:public"],
 )
 
+exports_files(["unidic_exclude.tsv"])
+
 cc_library(
     name = "import",
     srcs = ["import.cc"],
     hdrs = ["import.h"],
     deps = [
+        ":dictionary_exclude",
         "//mecari:corpus_cc_proto",
         "//mecari:filesystem",
         "//mecari:input_normalization",
@@ -62,12 +65,15 @@ cc_library(
 cc_test(
     name = "import_test",
     srcs = ["import_test.cc"],
+    data = ["unidic_exclude.tsv"],
     deps = [
+        ":dictionary_exclude",
         ":import",
         "//mecari:corpus_cc_proto",
         "//mecari:pron_type",
         "//mecari/pron_converter:pron_aligner_data",
         "//mecari/pron_converter:pron_aligner_data_cc_fbs",
+        "//mecari/testing:get_runfiles_dir",
         "//mecari/testing:mecari_test_main",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log:check",
@@ -82,6 +88,7 @@ cc_binary(
     name = "import_unidic_main",
     srcs = ["import_unidic_main.cc"],
     deps = [
+        ":dictionary_exclude",
         ":import",
         "//mecari:corpus_cc_proto",
         "//mecari:io",
@@ -97,10 +104,40 @@ cc_binary(
     ],
 )
 
+cc_library(
+    name = "dictionary_exclude",
+    srcs = ["dictionary_exclude.cc"],
+    hdrs = ["dictionary_exclude.h"],
+    deps = [
+        "//mecari:filesystem",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/hash",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "dictionary_exclude_test",
+    srcs = ["dictionary_exclude_test.cc"],
+    data = ["unidic_exclude.tsv"],
+    deps = [
+        ":dictionary_exclude",
+        "//mecari:filesystem",
+        "//mecari/testing:get_runfiles_dir",
+        "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+    ],
+)
+
 cc_binary(
     name = "import_mozc_dic_main",
     srcs = ["import_mozc_dic_main.cc"],
     deps = [
+        ":dictionary_exclude",
         ":import",
         "//mecari:corpus_cc_proto",
         "//mecari:corpus_to_ltsv",
@@ -176,47 +213,11 @@ cc_binary(
     ],
 )
 
-cc_library(
-    name = "bootstrap_training_data",
-    srcs = ["bootstrap_training_data.cc"],
-    hdrs = ["bootstrap_training_data.h"],
-    deps = [
-        "//mecari:corpus_cc_proto",
-        "//mecari:japanese_lattice_populator",
-        "//mecari:pron_type",
-        "//mecari:proto_util",
-        "//mecari:span",
-        "//mecari:special_prons",
-        "//mecari:text",
-        "//mecari/corpus:merge_consecutive_literal_tokens",
-        "//mecari/semiotic:japanese_numeric_spans",
-        "//mecari/semiotic:japanese_time_verbalization",
-        "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:status_macros",
-        "@abseil-cpp//absl/strings",
-        "@re2",
-        "@subako_nlp//subako_nlp/unicode:utf8_decode",
-    ],
-)
-
-cc_test(
-    name = "bootstrap_training_data_test",
-    srcs = ["bootstrap_training_data_test.cc"],
-    deps = [
-        ":bootstrap_training_data",
-        "//mecari:corpus_cc_proto",
-        "//mecari:pron_type",
-        "//mecari/testing:mecari_test_main",
-        "//mecari/testing:parse_text_proto",
-    ],
-)
-
 cc_binary(
     name = "make_mecab_unidic_model_main",
     srcs = ["make_mecab_unidic_model_main.cc"],
     deps = [
+        ":dictionary_exclude",
         ":make_mecab_unidic_model",
         "//mecari:filesystem",
         "//mecari:japanese_lattice_populator_data_builder",
@@ -242,16 +243,19 @@ cc_library(
     srcs = ["make_mecab_unidic_model.cc"],
     hdrs = ["make_mecab_unidic_model.h"],
     deps = [
+        ":dictionary_exclude",
         ":import",
         "//mecari:corpus_cc_proto",
         "//mecari:filesystem",
         "//mecari:io",
         "//mecari:pron_type",
         "//mecari:proto_util",
+        "//mecari:special_prons",
         "//mecari/lexicon:dictionary_prune",
         "//mecari/lexicon/builder:japanese_dictionary_builder",
         "//mecari/mecab_mozc:transition_matrix_build_from_mecab",
         "//mecari/pron_converter:pron_aligner_data",
+        "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
@@ -260,6 +264,34 @@ cc_library(
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@flatbuffers",
+        "@gloop//gloop/util/csv",
+        "@gloop//gloop/util/status:ret_check",
+    ],
+)
+
+cc_test(
+    name = "make_mecab_unidic_model_test",
+    srcs = ["make_mecab_unidic_model_test.cc"],
+    deps = [
+        ":dictionary_exclude",
+        ":make_mecab_unidic_model",
+        "//mecari:filesystem",
+        "//mecari:japanese_lattice_populator",
+        "//mecari:japanese_lattice_populator_resources",
+        "//mecari:pron_type",
+        "//mecari/lexicon:japanese_lexicon",
+        "//mecari/lexicon:japanese_lexicon_data_cc_fbs",
+        "//mecari/mecab_mozc:japanese_analyzer_mecab",
+        "//mecari/mecab_mozc:japanese_lattice_mecab",
+        "//mecari/mecab_mozc:japanese_node_mecab",
+        "//mecari/mecab_mozc:mecab_context_info",
+        "//mecari/mecab_mozc:transition_matrix",
+        "//mecari/mecab_mozc:transition_matrix_cc_fbs",
+        "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@flatbuffers",
+        "@subako_nlp//subako_nlp/text_lattice:viterbi_decoder",
     ],
 )
 
@@ -310,6 +342,7 @@ cc_binary(
         "//mecari:filesystem",
         "//mecari:io",
         "//mecari:japanese_analyzer_file_loader",
+        "//mecari/corpus:resegment_sentence",
         "@abseil-cpp//absl/base:log_severity",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/flags:flag",

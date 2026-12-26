@@ -45,6 +45,7 @@
 #include "mecari/corpus.pb.h"
 #include "mecari/filesystem.h"
 #include "mecari/fuzzy_pron/japanese_fuzzy_pron_match.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/input_normalization.h"
 #include "mecari/io.h"
 #include "mecari/japanese_moras.h"
@@ -237,35 +238,6 @@ std::string GetTokenKey(const Token& token) {
                       RemoveAccentAnnotation(ConcatProns(token)));
 }
 
-absl::Status LoadRawCorpus(absl::string_view filename, TrainingCorpus* corpus) {
-  LOG(INFO) << "Loading raw corpus from " << filename << " ...";
-  ABSL_ASSIGN_OR_RETURN(const auto files, io::GetFilenames(filename));
-  const std::size_t num_sentences_start = corpus->sentences_size();
-  for (const auto& path : files) {
-    LOG(INFO) << "  Loading " << path << " ...";
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(path));
-    std::string line;
-    const std::size_t num_sentences_before = corpus->sentences_size();
-    ABSL_RETURN_IF_ERROR(io::ReadTextOrXzFileLinesWithStatus(
-        path, [&](absl::string_view input_line) -> absl::Status {
-          ABSL_ASSIGN_OR_RETURN(line, NormalizeText(input_line));
-          if (line.empty()) return absl::OkStatus();
-          auto* token = corpus->add_sentences()->add_tokens();
-          token->set_surface(line);
-          token->set_token_type(Token::COMPOUND);
-          return absl::OkStatus();
-        }));
-    LOG(INFO) << "  Loaded "
-              << (corpus->sentences_size() - num_sentences_before)
-              << " sentences";
-  }
-  LOG(INFO) << "Loaded " << (corpus->sentences_size() - num_sentences_start)
-            << " sentences";
-
-  return absl::OkStatus();
-}
-
 void ReplaceSayIuWithYuu(TextDictionary& dictionary) {
   for (Token& entry : *dictionary.mutable_entries()) {
     if (!entry.pron_parts().empty() &&
@@ -306,7 +278,8 @@ absl::string_view GetDigitSpelling(absl::string_view pron, int digit) {
 absl::Status LoadUnidicDictionary(
     absl::string_view filename, PronType pron_type,
     TextDictionary* text_dictionary,
-    const japanese_pron_aligner::PronAlignerData* pron_aligner_data) {
+    const japanese_pron_aligner::PronAlignerData* pron_aligner_data,
+    const DictionaryExcludeList* excluded_entries) {
   if (pron_type != PronType::kReadings && pron_aligner_data == nullptr) {
     return absl::InvalidArgumentError(
         "PronAlignerData is required when pron_type is not kReadings");
@@ -321,139 +294,7 @@ absl::Status LoadUnidicDictionary(
   auto is_symbol = [](const Entry& w) { return w[4] == "補助記号"; };
 
   // Removes noisy entries.
-  auto is_invalid = [pron_type](const Token& token) {
-    static const auto* const kInvalidSurfaces =
-        new absl::flat_hash_set<absl::string_view>{{
-            "00",
-
-            // These interfere with semiotic classes:
-            "1,2",
-            "1、2",
-            "1千",
-            "2,3",
-            "2、3",
-            "2千",
-            "2百",
-            "3,4",
-            "3、4",
-            "3千",
-            "3百",
-            "4,5",
-            "4、5",
-            "4千",
-            "4百",
-            "5,6",
-            "5、6",
-            "5、6千",
-            "5千",
-            "5百",
-            "6,7",
-            "6、7",
-            "6千",
-            "6百",
-            "7,8",
-            "7、8",
-            "7千",
-            "7百",
-            "8,9",
-            "8、9",
-            "8千",
-            "8百",
-            "9千",
-            "9百",
-
-            // "*" pron prevents correct segmentation
-            "=3",
-
-            // We prefer this as 2 tokens.
-            "www.",
-            // We have our own entry for www that has 3 parts.
-            "www",
-            "WWW",
-
-            // surface:801 pron:やおい_0 pos:名詞,普通名詞,一般,*
-            "801",
-
-            // まだまだ should always be 2 tokens, so that the correct
-            // pitch accents can be assigned: ^ま!だ ^ま!だ
-            "まだまだ",
-
-            // We handle these via counter suffix modification.
-            // Exclude them from the dictionary so that we have the same
-            // segmentation regardless of whether the boundary is forced, as
-            // happens when there is a space in between or the number is
-            // annotated with markup.
-            "1人",
-            "1人1人",
-            "2人",
-            "一塁",
-            "2塁",
-            "二塁",
-            "一、二塁",
-
-            // Excludes arachic word "思い出で"/"おもいいで",
-            // note that this word can still be read with "思い"+"出で".
-            // Excluding this word improves normalization for "思い出".
-            "思い出で",
-            "思い出でれ",
-            "思い出でりゃ",
-            "思い出でよ",
-            "思い出でろ",
-            "思い出でよ",
-            "思い出でよう",
-            "思い出でよっ",
-            "思い出でよふ",
-            "思い出で",
-            "思い出でる",
-            "思い出でん",
-            "思い出でる",
-            "思い出でん",
-            "思い出で",
-        }};
-    static const auto* kInvalidSurfaceProns = new absl::flat_hash_set<
-        std::pair<absl::string_view, absl::string_view>>{{
-        // These number prons are handled by semiotics and sandhi.
-        // Remove them for segmentation and pron subnode consistency.
-        // clang-format off
-        {"1", "いっ"},           {"一", "いっ"},
-        {"8", "はっ"},           {"八", "はっ"},
-        {"二十", "にじゅっ"},     {"二十", "にじゅー"},
-        {"二十", "にじゅう"},     {"三十", "さんじゅっ"},
-        {"三十", "さんじゅー"},   {"三十", "さんじゅう"},
-        {"四十", "よんじゅっ"},   {"四十", "よんじゅー"},
-        {"四十", "よんじゅう"},   {"五十", "ごじゅっ"},
-        {"五十", "ごじゅー"},     {"五十", "ごじゅう"},
-        {"六十", "ろくじゅっ"},   {"六十", "ろくじゅー"},
-        {"六十", "ろくじゅう"},   {"七十", "ななじゅっ"},
-        {"七十", "ななじゅー"},   {"七十", "ななじゅう"},
-        {"八十", "はちじゅっ"},   {"八十", "はちじゅー"},
-        {"八十", "はちじゅう"},   {"九十", "きゅーじゅっ"},
-        {"九十", "きゅーじゅー"}, {"九十", "きゅーじゅう"},
-        // clang-format on
-
-        // We prefer the えぬえちけー pron for NHK
-        {"NHK", "えぬえいちけー"},
-
-        // Drop UniDic letter-sequence reading for NISA (read as にーさ).
-        {"NISA", "えぬあいえすえー"},
-
-        // Prefer separate "." and "com" for consistent segmentation.
-        {".com", "どっとこむ"},
-
-        // Discriminatory reading.
-        {"聾話", "つんぼばなし"},
-
-        // Corrupted UniDic entries with dropped stem kanji (意志推量形):
-        // orth=よふ (見る/ミヨー), こふ (明く/アコー), ろふ (有る/アロー),
-        // plus archaic よふ -> ヨー (様/良い/酔う) that hijacks よふかし.
-        {"よふ", "みよー"},
-        {"よふ", "みよふ"},
-        {"よふ", "よー"},
-        {"こふ", "あこー"},
-        {"こふ", "あこふ"},
-        {"ろふ", "あろー"},
-        {"ろふ", "あろふ"},
-    }};
+  auto is_invalid = [pron_type, excluded_entries](const Token& token) {
     if (pron_type == PronType::kTenji) {
       // Tenji keeps Arabic digits as Braille digits rather than English words.
       static const auto* const kTenjiInvalidEnglishDigits =
@@ -475,9 +316,9 @@ absl::Status LoadUnidicDictionary(
         return true;
       }
     }
-    return kInvalidSurfaces->contains(token.surface()) ||
-           kInvalidSurfaceProns->contains(
-               {token.surface(), token.pron_parts(0).pron()});
+    return excluded_entries != nullptr &&
+           excluded_entries->Contains(token.surface(),
+                                      token.pron_parts(0).pron());
   };
 
   const absl::flat_hash_map<std::pair<absl::string_view, absl::string_view>,

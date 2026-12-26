@@ -84,7 +84,7 @@
 namespace mecari::uptraining {
 namespace {
 
-using Analyzer = BaseAnalyzer<JapaneseLatticeMecari>;
+using Analyzer = BaseJapaneseAnalyzer<JapaneseLatticeMecari>;
 using Blob = flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>>;
 
 enum class Labels { kPronunciation, kPitch };

@@ -14,8 +14,6 @@
 
 #include "mecari/lexicon/japanese_pronunciation_list_data.h"
 
-#include <sys/stat.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <ostream>

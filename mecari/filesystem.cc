@@ -14,17 +14,15 @@
 
 #include "mecari/filesystem.h"
 
-#include <sys/stat.h>
-
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <ios>
-#include <iosfwd>
 #include <iostream>
 #include <istream>
 #include <iterator>
@@ -37,7 +35,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_builder.h"
@@ -47,7 +44,6 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "gloop/util/gtl/unique_array.h"
 #include "google/protobuf/message.h"
 #include "subako_nlp/textproto/textproto_parse.h"
 
@@ -122,18 +118,20 @@ class PosixReadableFile : public ReadableFile {
       }
       return;
     }
-    const std::string path(filename);
-    struct stat st{};
-    if (::stat(path.c_str(), &st) == 0) {
-      if (S_ISDIR(st.st_mode)) {
+    const std::filesystem::path fs_path(filename.begin(), filename.end());
+    std::error_code error;
+    const std::filesystem::file_status file_status =
+        std::filesystem::status(fs_path, error);
+    if (!error) {
+      if (std::filesystem::is_directory(file_status)) {
         status_ = absl::FailedPreconditionError(
             absl::StrCat("\"", filename, "\": Is a directory"));
         return;
       }
-      is_regular_file_ = S_ISREG(st.st_mode);
+      is_regular_file_ = std::filesystem::is_regular_file(file_status);
     }
     is_ = new std::ifstream(
-        path, is_binary ? std::ios::binary | std::ios::in : std::ios::in);
+        fs_path, is_binary ? std::ios::binary | std::ios::in : std::ios::in);
     if (!*is_) {
       status_ = absl::StatusBuilder(absl::StatusCode::kNotFound)
                 << "\"" << filename << "\": " << strerror(errno);
@@ -249,9 +247,10 @@ class PosixWritableFile : public WritableFile {
   explicit PosixWritableFile(absl::string_view filename, bool is_binary = false)
       : os_(filename == "/dev/stdout"
                 ? &std::cout
-                : new std::ofstream(std::string(filename),
-                                    is_binary ? std::ios::binary | std::ios::out
-                                              : std::ios::out)) {
+                : new std::ofstream(
+                      std::filesystem::path(filename.begin(), filename.end()),
+                      is_binary ? std::ios::binary | std::ios::out
+                                : std::ios::out)) {
     if (!*os_)
       status_ = absl::StatusBuilder(absl::StatusCode::kPermissionDenied)
                 << "\"" << filename << "\": " << strerror(errno);

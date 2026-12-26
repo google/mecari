@@ -97,6 +97,27 @@ TEST(VerbalizeMonetaryFromIso4217CodeTest, Sandhi) {
       IsOkAndHolds(ReadingsAre({"じゅっ", "ぽんど"})));
 }
 
+TEST(VerbalizeMonetaryFromIso4217CodeTest, SandhiReadings) {
+  EXPECT_THAT(
+      VerbalizeMonetaryFromIso4217Code(
+          GetData(), CurrencyUnitCountryVerbalizationType::WITHOUT_COUNTRY,
+          "GBP", "10", "", "", /*allow_subunits=*/true,
+          /*allow_non_country_standalone_subunits=*/true, PronType::kReadings),
+      IsOkAndHolds(ReadingsAre({"じゅっ", "ぽんど"})));
+  EXPECT_THAT(
+      VerbalizeMonetaryFromIso4217Code(
+          GetData(), CurrencyUnitCountryVerbalizationType::ANY, "USD", "0",
+          "20", "", /*allow_subunits=*/true,
+          /*allow_non_country_standalone_subunits=*/true, PronType::kReadings),
+      IsOkAndHolds(ReadingsAre({"に", "じゅっ", "せんと"})));
+  EXPECT_THAT(
+      VerbalizeMonetaryFromIso4217Code(
+          GetData(), CurrencyUnitCountryVerbalizationType::WITHOUT_COUNTRY,
+          "JPY", "0", "10", "", /*allow_subunits=*/true,
+          /*allow_non_country_standalone_subunits=*/true, PronType::kReadings),
+      IsOkAndHolds(ReadingsAre({"じゅっ", "せん"})));
+}
+
 TEST(VerbalizeMonetaryFromIso4217CodeTest, Penny) {
   EXPECT_THAT(VerbalizeMonetaryFromIso4217Code(
                   GetData(), CurrencyUnitCountryVerbalizationType::ANY, "GBP",
@@ -151,7 +172,7 @@ TEST(VerbalizeMonetaryFromIso4217CodeTest,
           /*allow_subunits=*/true,
           /*allow_non_country_standalone_subunits=*/true,
           /*pron_type=*/PronType::kReadings),
-      IsOkAndHolds(ReadingsAre({"れー", "てん", "いち", "ころん"})));
+      IsOkAndHolds(ReadingsAre({"れい", "てん", "いち", "ころん"})));
 }
 
 }  // namespace

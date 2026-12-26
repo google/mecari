@@ -36,6 +36,38 @@ TEST(JapaneseUtilTest, IsKana) {
   EXPECT_FALSE(IsKana(""));
 }
 
+TEST(JapaneseUtilTest, ContainsNonKanaOrKanjiLetter) {
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter(""));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("あいうえお"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("アイウエオ"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("東京"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("グーグル"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("日々"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("〻"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("〆切"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("帯〆"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("〼"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("〱"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("ｰ"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("ﾞ"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("ﾟ"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("12345"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("１２３４５"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("。、！？・-—¥$100"));
+  EXPECT_FALSE(ContainsNonKanaOrKanjiLetter("東京タワー123号"));
+
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("a"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("ABC"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("ＡＢＣ"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("αβγ"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("Привет"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("µ"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("Ā"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("東京abc"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("3CCD方式"));
+  EXPECT_TRUE(ContainsNonKanaOrKanjiLetter("10µm"));
+}
+
 TEST(JapaneseUtilTest, ToHiragana) {
   EXPECT_EQ(ToHiragana(""), "");
   EXPECT_EQ(ToHiragana("アイウ"), "あいう");

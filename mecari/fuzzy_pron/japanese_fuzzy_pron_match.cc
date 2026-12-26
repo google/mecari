@@ -31,18 +31,9 @@
 namespace mecari {
 namespace {
 using ::subako_nlp::DecodeUtf8;
-}  // namespace
-
-int FuzzyPronMatch(absl::string_view pron1, absl::string_view pron2,
-                   MatchedAlignments* alignments) {
-  int consumed = 0;
-  const int result = FuzzyPronStartsWith(pron1, pron2, &consumed, alignments);
-  if (consumed == pron1.size()) return result;
-  return 0;
-}
-
-int FuzzyPronStartsWith(absl::string_view text, absl::string_view prefix,
-                        int* consumed, MatchedAlignments* alignments) {
+int FuzzyPronMatchImpl(absl::string_view text, absl::string_view prefix,
+                       bool require_full_text, int* consumed,
+                       MatchedAlignments* alignments) {
   class CharMatcher {
    public:
     CharMatcher() {
@@ -267,53 +258,182 @@ int FuzzyPronStartsWith(absl::string_view text, absl::string_view prefix,
       }
     }
 
-    int Match(absl::string_view* prefix1, absl::string_view* prefix2) const {
-      std::size_t mblen1, mblen2;
+    int MatchGreedyStep(absl::string_view& text, absl::string_view& prefix,
+                        bool& had_ambiguity) const {
+      std::size_t best_text_len = 0;
+      std::size_t best_prefix_len = 0;
       std::size_t max_matched_len = 0;
-      marisa::Agent agent1;
-      agent1.set_query(prefix1->data(), prefix1->size());
-      while (trie_.common_prefix_search(agent1)) {
-        const std::size_t len1 = agent1.key().length();
-        const std::size_t id1 = agent1.key().id();
+      int fuzzy_match_count = 0;
 
-        marisa::Agent agent2;
-        agent2.set_query(prefix2->data(), prefix2->size());
-        while (trie_.common_prefix_search(agent2)) {
-          const std::size_t len2 = agent2.key().length();
-          // Skip when seeing the same prefix.
-          if (prefix1->substr(0, len1) == prefix2->substr(0, len2)) continue;
+      marisa::Agent agent_prefix;
+      agent_prefix.set_query(prefix.data(), prefix.size());
+      while (trie_.common_prefix_search(agent_prefix)) {
+        const std::size_t p_len = agent_prefix.key().length();
+        const std::size_t p_id = agent_prefix.key().id();
 
-          const std::size_t total_len = len1 + len2;
-          if (total_len <= max_matched_len) continue;
+        marisa::Agent agent_text;
+        agent_text.set_query(text.data(), text.size());
+        while (trie_.common_prefix_search(agent_text)) {
+          const std::size_t t_len = agent_text.key().length();
+          // Skip when seeing the same prefix; exact character matching handles
+          // identical substrings with a higher score and finer alignments.
+          if (prefix.substr(0, p_len) == text.substr(0, t_len)) continue;
 
-          const auto& v2s = data_[agent2.key().id()];
-          for (const int v1 : data_[id1]) {
-            for (const int v2 : v2s) {
-              if (v1 == v2) {
-                max_matched_len = total_len;
-                mblen1 = len1;
-                mblen2 = len2;
+          const std::size_t total_len = p_len + t_len;
+          if (had_ambiguity && total_len <= max_matched_len) continue;
+          if (!SharesRule(data_[p_id], data_[agent_text.key().id()])) continue;
+
+          ++fuzzy_match_count;
+          if (total_len > max_matched_len) {
+            max_matched_len = total_len;
+            best_prefix_len = p_len;
+            best_text_len = t_len;
+          }
+        }
+      }
+
+      if (max_matched_len > 0) {
+        if (fuzzy_match_count > 1) {
+          had_ambiguity = true;
+        } else if (!had_ambiguity) {
+          std::size_t exact_text_len = 0;
+          std::size_t exact_prefix_len = 0;
+          if (DecodeUtf8(text, &exact_text_len) ==
+              DecodeUtf8(prefix, &exact_prefix_len)) {
+            had_ambiguity = true;
+          }
+        }
+        text.remove_prefix(best_text_len);
+        prefix.remove_prefix(best_prefix_len);
+        return 1;
+      }
+
+      std::size_t exact_text_len = 0;
+      std::size_t exact_prefix_len = 0;
+      if (DecodeUtf8(text, &exact_text_len) ==
+          DecodeUtf8(prefix, &exact_prefix_len)) {
+        text.remove_prefix(exact_text_len);
+        prefix.remove_prefix(exact_prefix_len);
+        return 2;
+      }
+
+      return 0;
+    }
+
+    // Exact forward DP fallback used only when greedy matching fails after
+    // encountering an ambiguous step (e.g. を+おお vs お+おー, where greedily
+    // matching をお against おお strands お against ー).
+    int MatchDp(absl::string_view text, absl::string_view prefix,
+                bool require_full_text, int* consumed,
+                MatchedAlignments* alignments) const {
+      struct DpCell {
+        int score = 0;
+        std::size_t prev_text_pos = 0;
+        std::size_t prev_prefix_pos = 0;
+      };
+
+      std::vector<absl::btree_map<std::size_t, DpCell>> dp(prefix.size() + 1);
+      dp[0].emplace(0, DpCell{0, 0, 0});
+
+      auto relax = [&](std::size_t next_t, std::size_t next_p, int next_score,
+                       std::size_t prev_t, std::size_t prev_p) {
+        auto [it, inserted] =
+            dp[next_p].emplace(next_t, DpCell{next_score, prev_t, prev_p});
+        if (!inserted && next_score > it->second.score) {
+          it->second = DpCell{next_score, prev_t, prev_p};
+        }
+      };
+
+      for (std::size_t p_pos = 0; p_pos < prefix.size(); ++p_pos) {
+        if (dp[p_pos].empty()) continue;
+        const absl::string_view p_rem = prefix.substr(p_pos);
+
+        absl::InlinedVector<std::pair<std::size_t, std::size_t>, 4>
+            prefix_matches;
+        marisa::Agent agent_prefix;
+        agent_prefix.set_query(p_rem.data(), p_rem.size());
+        while (trie_.common_prefix_search(agent_prefix)) {
+          prefix_matches.emplace_back(agent_prefix.key().length(),
+                                      agent_prefix.key().id());
+        }
+
+        std::size_t exact_p_len = 0;
+        const char32_t p_cp = DecodeUtf8(p_rem, &exact_p_len);
+
+        for (const auto& [t_pos, cell] : dp[p_pos]) {
+          if (t_pos >= text.size()) continue;
+          const absl::string_view t_rem = text.substr(t_pos);
+
+          std::size_t exact_t_len = 0;
+          if (DecodeUtf8(t_rem, &exact_t_len) == p_cp) {
+            relax(t_pos + exact_t_len, p_pos + exact_p_len, cell.score + 2,
+                  t_pos, p_pos);
+          }
+
+          if (!prefix_matches.empty()) {
+            marisa::Agent agent_text;
+            agent_text.set_query(t_rem.data(), t_rem.size());
+            while (trie_.common_prefix_search(agent_text)) {
+              const std::size_t t_len = agent_text.key().length();
+              const auto& t_rules = data_[agent_text.key().id()];
+              const absl::string_view t_sub = t_rem.substr(0, t_len);
+              for (const auto& [p_len, p_id] : prefix_matches) {
+                if (p_rem.substr(0, p_len) == t_sub) continue;
+                if (!SharesRule(data_[p_id], t_rules)) continue;
+                relax(t_pos + t_len, p_pos + p_len, cell.score + 1, t_pos,
+                      p_pos);
               }
             }
           }
         }
       }
-      auto success = [&]() {
-        prefix1->remove_prefix(mblen1);
-        prefix2->remove_prefix(mblen2);
-      };
 
-      if (max_matched_len > 0) {
-        success();
-        return 1;
+      const auto& end_states = dp[prefix.size()];
+      if (end_states.empty()) return 0;
+
+      std::size_t best_t = 0;
+      int best_score = 0;
+      if (require_full_text) {
+        const auto it = end_states.find(text.size());
+        if (it == end_states.end()) return 0;
+        best_t = it->first;
+        best_score = it->second.score;
+      } else {
+        for (const auto& [t_pos, cell] : end_states) {
+          if (cell.score > best_score ||
+              (cell.score == best_score && t_pos > best_t)) {
+            best_score = cell.score;
+            best_t = t_pos;
+          }
+        }
       }
 
-      if (DecodeUtf8(*prefix1, &mblen1) == DecodeUtf8(*prefix2, &mblen2)) {
-        success();
-        return 2;
+      if (consumed != nullptr) *consumed = static_cast<int>(best_t);
+      if (alignments != nullptr) {
+        alignments->clear();
+        std::size_t cur_t = best_t;
+        std::size_t cur_p = prefix.size();
+        alignments->emplace_back(cur_t, cur_p);
+        while (cur_p > 0) {
+          const DpCell& cell = dp[cur_p].at(cur_t);
+          cur_t = cell.prev_text_pos;
+          cur_p = cell.prev_prefix_pos;
+          alignments->emplace_back(cur_t, cur_p);
+        }
+        absl::c_reverse(*alignments);
       }
+      return best_score;
+    }
 
-      return 0;
+   private:
+    static bool SharesRule(const absl::InlinedVector<int, 2>& v1s,
+                           const absl::InlinedVector<int, 2>& v2s) {
+      for (const int v1 : v1s) {
+        for (const int v2 : v2s) {
+          if (v1 == v2) return true;
+        }
+      }
+      return false;
     }
 
     std::vector<absl::InlinedVector<int, 2>> data_;
@@ -322,30 +442,65 @@ int FuzzyPronStartsWith(absl::string_view text, absl::string_view prefix,
 
   static const auto* matcher = new CharMatcher;
 
+  if (alignments != nullptr) alignments->clear();
+  if (text.empty() || prefix.empty()) {
+    if (consumed != nullptr) *consumed = 0;
+    if (alignments != nullptr) alignments->emplace_back(0, 0);
+    return 0;
+  }
+
   int total_score = 0;
-  absl::string_view original_text = text;
-  absl::string_view original_prefix = prefix;
+  const absl::string_view original_text = text;
+  const absl::string_view original_prefix = prefix;
+  bool had_ambiguity = false;
 
   auto add_alignments = [&]() {
-    if (alignments)
+    if (alignments != nullptr) {
       alignments->emplace_back(original_text.size() - text.size(),
                                original_prefix.size() - prefix.size());
+    }
   };
 
-  if (alignments) alignments->clear();
   while (!prefix.empty() && !text.empty()) {
     add_alignments();
-    const int score = matcher->Match(&prefix, &text);
+    const int score = matcher->MatchGreedyStep(text, prefix, had_ambiguity);
     if (score == 0) break;
     total_score += score;
   }
 
   add_alignments();
 
-  if (consumed) *consumed = original_text.size() - text.size();
-  if (!prefix.empty()) return 0;
+  const int greedy_consumed =
+      static_cast<int>(original_text.size() - text.size());
+  if (prefix.empty() && (!require_full_text || text.empty())) {
+    if (consumed != nullptr) *consumed = greedy_consumed;
+    return total_score;
+  }
 
-  return total_score;
+  if (had_ambiguity) {
+    const int dp_score =
+        matcher->MatchDp(original_text, original_prefix, require_full_text,
+                         consumed, alignments);
+    if (dp_score > 0) return dp_score;
+  }
+
+  if (consumed != nullptr) *consumed = greedy_consumed;
+  return 0;
+}
+
+}  // namespace
+
+int FuzzyPronMatch(absl::string_view pron1, absl::string_view pron2,
+                   MatchedAlignments* alignments) {
+  int consumed = 0;
+  return FuzzyPronMatchImpl(pron1, pron2, /*require_full_text=*/true, &consumed,
+                            alignments);
+}
+
+int FuzzyPronStartsWith(absl::string_view text, absl::string_view prefix,
+                        int* consumed, MatchedAlignments* alignments) {
+  return FuzzyPronMatchImpl(text, prefix, /*require_full_text=*/false, consumed,
+                            alignments);
 }
 
 }  // namespace mecari

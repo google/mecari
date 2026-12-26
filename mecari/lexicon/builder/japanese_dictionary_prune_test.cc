@@ -175,6 +175,7 @@ TEST(JapaneseDictionaryPruneTest, PruneForTenjiTest) {
       tokens {
         surface: "hello"
         pron_parts { pron: "はろー" }
+        semiotic_types: DIGITS_EN
       }
       tokens {
         surface: "日本"

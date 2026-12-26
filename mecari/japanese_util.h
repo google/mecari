@@ -60,6 +60,11 @@ bool IsKana(absl::string_view input);
 // Returns true if a code point is Kanji (Primary script: `USCRIPT_HAN`).
 bool IsKanji(char32_t c);
 
+// Returns true if `text` contains any Unicode letter (`U_GC_L_MASK`) that is
+// neither Kana, Kanji (`USCRIPT_HAN`), nor a Japanese common-script letter
+// (such as ー, 〆, 〼, vertical kana repeat marks, or halfwidth kana marks).
+bool ContainsNonKanaOrKanjiLetter(absl::string_view text);
+
 // Returns true if the code point is one of ーぁぃぅぇぉゃゅょゎ.
 // These small kana are not allowed to start a pronunciation.
 bool IsHiraganaYoon(char32_t c);

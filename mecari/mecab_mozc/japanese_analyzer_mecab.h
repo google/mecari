@@ -125,8 +125,8 @@ class JapaneseAnalyzerMecab : public BaseJapaneseAnalyzer<LatticeT> {
           // Importantly, this score needs to be high enough so that kanji
           // numbers are kept together, e.g. 二十四 in 二十四年{にじゅーよねん}.
           //
-          // Less importantly, for better readings (not used for bootstrap
-          // corpus or re-segmentation), it also needs to be:
+          // Less importantly, for better readings (not used for
+          // re-segmentation), it also needs to be:
           // 1. High enough to avoid choosing wrong dictionary entries.
           //    E.g. `10{てん}` in "10キロ".
           // 2. Low enough to allow dictionary entries to win when Mecab is

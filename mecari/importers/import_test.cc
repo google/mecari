@@ -34,13 +34,30 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "mecari/corpus.pb.h"
+#include "mecari/importers/dictionary_exclude.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
 #include "mecari/pron_converter/pron_aligner_data.lite.fbs.h"
 #include "mecari/pron_type.h"
+#include "mecari/testing/get_runfiles_dir.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
 
 namespace mecari::import {
 namespace {
+
+using ::testing::Pair;
+using ::testing::UnorderedElementsAre;
+
+constexpr absl::string_view kUnidicExcludeTsvPath =
+    "mecari/mecari/importers/unidic_exclude.tsv";
+
+DictionaryExcludeList LoadCheckedInUnidicExcludeList() {
+  const std::string path =
+      ::mecari::testing::GetDataDependencyFilepath(kUnidicExcludeTsvPath);
+  const auto exclude_list =
+      LoadDictionaryExcludeList(path, /*allow_surface_only=*/true);
+  CHECK_OK(exclude_list);
+  return *exclude_list;
+}
 
 flatbuffers::FlatBufferBuilder MakeTestPronAlignerDataBuffer() {
   const std::vector<std::pair<absl::string_view, absl::string_view>> kPairs = {
@@ -112,7 +129,7 @@ TEST(ImportTest, LoadUnidicDictionarySkipsCorruptedVolitionalEntries) {
       japanese_pron_aligner::PronAlignerData::FromFlatBuffer(
           {fbb.GetBufferPointer(), fbb.GetSize()}));
 
-  const std::string csv_path = testing::TempDir() + "/unidic_corrupted.csv";
+  const std::string csv_path = ::testing::TempDir() + "/unidic_corrupted.csv";
   {
     std::ofstream out(csv_path);
     ASSERT_TRUE(out.is_open());
@@ -140,11 +157,13 @@ TEST(ImportTest, LoadUnidicDictionarySkipsCorruptedVolitionalEntries) {
            "25200815132254720,91680\n";
   }
 
+  const DictionaryExcludeList excluded_entries =
+      LoadCheckedInUnidicExcludeList();
   for (const PronType pron_type :
        {PronType::kProns, PronType::kReadings, PronType::kTenji}) {
     TextDictionary dict;
-    ABSL_ASSERT_OK(
-        LoadUnidicDictionary(csv_path, pron_type, &dict, &aligner_data));
+    ABSL_ASSERT_OK(LoadUnidicDictionary(csv_path, pron_type, &dict,
+                                        &aligner_data, &excluded_entries));
     if (pron_type == PronType::kProns) {
       EXPECT_EQ(dict.entries_size(), 0);
     } else {
@@ -152,6 +171,155 @@ TEST(ImportTest, LoadUnidicDictionarySkipsCorruptedVolitionalEntries) {
       EXPECT_EQ(dict.entries(0).surface(), "よふ");
       EXPECT_EQ(dict.entries(0).pron_parts(0).pron(), "よふ");
     }
+  }
+}
+
+TEST(ImportTest, LoadUnidicDictionaryPreservesLinkingNoBeforeMikoto) {
+  const flatbuffers::FlatBufferBuilder fbb = MakeTestPronAlignerDataBuffer();
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const japanese_pron_aligner::PronAlignerData aligner_data,
+      japanese_pron_aligner::PronAlignerData::FromFlatBuffer(
+          {fbb.GetBufferPointer(), fbb.GetSize()}));
+
+  const std::string csv_path =
+      ::testing::TempDir() + "/unidic_kuninotokotachi.csv";
+  {
+    std::ofstream out(csv_path);
+    ASSERT_TRUE(out.is_open());
+    out << "国常立,15124,15917,11045,名詞,固有名詞,人名,一般,*,*,"
+           "クニノトコタチ,クニノトコタチ,国常立,クニノトコタチノ,国常立,"
+           "クニノトコタチノ,固,*,*,*,*,*,*,人名,クニノトコタチノ,"
+           "クニノトコタチノ,クニノトコタチノ,クニノトコタチノ,0,*,*,"
+           "48765823216656896,177409\n";
+  }
+
+  for (const PronType pron_type :
+       {PronType::kProns, PronType::kReadings, PronType::kTenji}) {
+    TextDictionary dict;
+    ABSL_ASSERT_OK(
+        LoadUnidicDictionary(csv_path, pron_type, &dict, &aligner_data));
+    SCOPED_TRACE(static_cast<int>(pron_type));
+    ASSERT_EQ(dict.entries_size(), 1);
+    EXPECT_EQ(dict.entries(0).surface(), "国常立");
+    // In 国常立尊, the stem supplies の and 尊 supplies みこと.
+    EXPECT_EQ(dict.entries(0).pron_parts(0).pron(), "くにのとこたちの");
+  }
+}
+
+TEST(ImportTest, LoadUnidicDictionarySkipsNoisyNameAndNounReadings) {
+  const flatbuffers::FlatBufferBuilder fbb = MakeTestPronAlignerDataBuffer();
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const japanese_pron_aligner::PronAlignerData aligner_data,
+      japanese_pron_aligner::PronAlignerData::FromFlatBuffer(
+          {fbb.GetBufferPointer(), fbb.GetSize()}));
+
+  const std::string csv_path =
+      ::testing::TempDir() + "/unidic_noisy_readings.csv";
+  {
+    std::ofstream out(csv_path);
+    ASSERT_TRUE(out.is_open());
+    out << "権守,15189,15978,10929,名詞,固有名詞,人名,姓,*,*,ゴンモリ,"
+           "ゴンモリ,権守,ゴンモリ,権守,ゴンモリ,固,*,*,*,*,*,*,姓,"
+           "ゴンモリ,ゴンモリ,ゴンモリ,ゴンモリ,1,*,*,22077102597743104,"
+           "80316\n"
+        << "三星,15075,15868,7861,名詞,固有名詞,一般,*,*,*,ミホシ,三星,三星,"
+           "ミホシ,三星,ミホシ,固,*,*,*,*,*,*,固有名,ミホシ,ミホシ,ミホシ,"
+           "ミホシ,*,*,*,93218528571826688,339127\n"
+        << "三星,15078,15871,7859,名詞,固有名詞,一般,*,*,*,サムスン,サムスン,"
+           "三星,サムスン,三星,サムスン,固,*,*,*,*,*,*,固有名,サムスン,"
+           "サムスン,サムスン,サムスン,1,*,*,26987246683038208,98179\n"
+        << "三星,15190,15979,9579,名詞,固有名詞,人名,姓,*,*,ミツボシ,"
+           "ミツボシ,三星,ミツボシ,三星,ミツボシ,固,*,*,*,*,*,*,姓,"
+           "ミツボシ,ミツボシ,ミツボシ,ミツボシ,2,*,*,19996826597990912,"
+           "72748\n"
+        << "秋月,15158,15949,12180,名詞,固有名詞,人名,名,*,*,シュウゲツ,"
+           "シュウゲツ,秋月,シューゲツ,秋月,シューゲツ,固,*,*,*,*,*,*,名,"
+           "シュウゲツ,シュウゲツ,シュウゲツ,シュウゲツ,1,*,*,"
+           "22423723705508352,81577\n"
+        << "秋月,16570,17918,12177,名詞,普通名詞,一般,*,*,*,シュウゲツ,秋月,"
+           "秋月,シューゲツ,秋月,シューゲツ,漢,*,*,*,*,*,*,体,シュウゲツ,"
+           "シュウゲツ,シュウゲツ,シュウゲツ,1,C1,*,19085606336471552,69433\n"
+        << "秋月,15190,15979,8804,名詞,固有名詞,人名,姓,*,*,アキヅキ,"
+           "アキヅキ,秋月,アキズキ,秋月,アキズキ,固,*,*,*,*,*,*,姓,"
+           "アキヅキ,アキヅキ,アキヅキ,アキヅキ,2,*,*,19738441365463552,"
+           "71808\n"
+        << "美里,15158,15949,11851,名詞,固有名詞,人名,名,*,*,ミリ,ミリ,美里,"
+           "ミリ,美里,ミリ,固,*,*,*,*,*,*,名,ミリ,ミリ,ミリ,ミリ,1,*,*,"
+           "20092759021068800,73097\n"
+        << "美里,15157,15948,10762,名詞,固有名詞,人名,名,*,*,ミサト,ミサト,"
+           "美里,ミサト,美里,ミサト,固,*,*,*,*,*,*,名,ミサト,ミサト,ミサト,"
+           "ミサト,0,*,*,19949822543012352,72577\n"
+        << "徳郎,15157,15948,12308,名詞,固有名詞,人名,名,*,*,ヨシオ,ヨシオ,"
+           "徳郎,ヨシオ,徳郎,ヨシオ,固,*,*,*,*,*,*,名,ヨシオ,ヨシオ,ヨシオ,"
+           "ヨシオ,0,*,*,10796388745093632,39277\n";
+  }
+
+  const DictionaryExcludeList excluded_entries =
+      LoadCheckedInUnidicExcludeList();
+  for (const PronType pron_type :
+       {PronType::kProns, PronType::kReadings, PronType::kTenji}) {
+    TextDictionary dict;
+    ABSL_ASSERT_OK(LoadUnidicDictionary(csv_path, pron_type, &dict,
+                                        &aligner_data, &excluded_entries));
+    std::vector<std::pair<std::string, std::string>> entries;
+    entries.reserve(dict.entries_size());
+    for (const Token& token : dict.entries()) {
+      ASSERT_EQ(token.pron_parts_size(), 1);
+      entries.emplace_back(token.surface(), token.pron_parts(0).pron());
+    }
+    const std::string expected_akizuki =
+        pron_type == PronType::kProns ? "あきずき" : "あきづき";
+    EXPECT_THAT(entries, UnorderedElementsAre(Pair("三星", "さむすん"),
+                                              Pair("三星", "みつぼし"),
+                                              Pair("秋月", expected_akizuki),
+                                              Pair("美里", "みさと")));
+  }
+}
+
+TEST(ImportTest, LoadUnidicDictionaryAppliesCustomExcludeList) {
+  const flatbuffers::FlatBufferBuilder fbb = MakeTestPronAlignerDataBuffer();
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const japanese_pron_aligner::PronAlignerData aligner_data,
+      japanese_pron_aligner::PronAlignerData::FromFlatBuffer(
+          {fbb.GetBufferPointer(), fbb.GetSize()}));
+
+  const std::string csv_path =
+      ::testing::TempDir() + "/unidic_custom_exclude.csv";
+  {
+    std::ofstream out(csv_path);
+    ASSERT_TRUE(out.is_open());
+    out << "８０１,16667,18212,5697,名詞,普通名詞,一般,*,*,*,ヤオイ,８０１,"
+           "８０１,ヤオイ,８０１,ヤオイ,漢,*,*,*,*,*,*,体,ヤオイ,ヤオイ,"
+           "ヤオイ,ヤオイ,0,C1,*,1,1\n"
+        << "三星,15075,15868,7861,名詞,固有名詞,一般,*,*,*,ミホシ,三星,三星,"
+           "ミホシ,三星,ミホシ,固,*,*,*,*,*,*,固有名,ミホシ,ミホシ,ミホシ,"
+           "ミホシ,*,*,*,93218528571826688,339127\n"
+        << "三星,15190,15979,9579,名詞,固有名詞,人名,姓,*,*,ミツボシ,"
+           "ミツボシ,三星,ミツボシ,三星,ミツボシ,固,*,*,*,*,*,*,姓,"
+           "ミツボシ,ミツボシ,ミツボシ,ミツボシ,2,*,*,19996826597990912,"
+           "72748\n";
+  }
+
+  // Without an exclude list, all three rows are loaded.
+  {
+    TextDictionary dict;
+    ABSL_ASSERT_OK(
+        LoadUnidicDictionary(csv_path, PronType::kProns, &dict, &aligner_data));
+    EXPECT_EQ(dict.entries_size(), 3);
+  }
+
+  // Surface-only exclusion removes normalized "801"; (surface, pron) exclusion
+  // removes only ("三星", "みほし") while keeping ("三星", "みつぼし").
+  DictionaryExcludeList excluded_entries;
+  excluded_entries.surfaces.insert("801");
+  excluded_entries.surface_prons.emplace("三星", "みほし");
+  {
+    TextDictionary dict;
+    ABSL_ASSERT_OK(LoadUnidicDictionary(csv_path, PronType::kProns, &dict,
+                                        &aligner_data, &excluded_entries));
+    ASSERT_EQ(dict.entries_size(), 1);
+    EXPECT_EQ(dict.entries(0).surface(), "三星");
+    EXPECT_EQ(dict.entries(0).pron_parts(0).pron(), "みつぼし");
   }
 }
 
