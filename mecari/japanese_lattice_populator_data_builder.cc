@@ -95,4 +95,35 @@ BuildNestedJapaneseLatticePopulatorDataFromFiles(
   return CreateVectorFromFlatBufferBuilder(lattice_populator_fbb, fbb);
 }
 
+flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>>
+BuildNestedJapaneseLatticePopulatorDataWithDictionary(
+    const JapaneseLatticePopulatorData& base_populator,
+    const flatbuffers::FlatBufferBuilder& dictionary_fbb,
+    flatbuffers::FlatBufferBuilder& fbb) {
+  flatbuffers::FlatBufferBuilder lattice_populator_fbb;
+  const auto copy_optional_vector =
+      [&lattice_populator_fbb](const flatbuffers::Vector<std::uint8_t>* vec)
+      -> flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>> {
+    if (vec == nullptr) return {0};
+    return subako_nlp::CreateVectorFromVector(vec, &lattice_populator_fbb);
+  };
+  const auto dictionary_offset =
+      CreateVectorFromFlatBufferBuilder(dictionary_fbb, &lattice_populator_fbb);
+  const auto suffix_word_verbalizer_offset =
+      copy_optional_vector(base_populator.suffix_word_verbalizer());
+  const auto monetary_data_offset =
+      copy_optional_vector(base_populator.monetary_data());
+  const auto time_zone_data_offset =
+      copy_optional_vector(base_populator.time_zone_data());
+  const auto foreign_to_kana_model_data_offset =
+      copy_optional_vector(base_populator.foreign_to_kana_model_data());
+
+  lattice_populator_fbb.Finish(CreateJapaneseLatticePopulatorData(
+      lattice_populator_fbb, suffix_word_verbalizer_offset,
+      monetary_data_offset, time_zone_data_offset, dictionary_offset,
+      base_populator.output_type(), foreign_to_kana_model_data_offset));
+
+  return CreateVectorFromFlatBufferBuilder(lattice_populator_fbb, &fbb);
+}
+
 }  // namespace mecari

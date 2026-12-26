@@ -32,6 +32,7 @@
 #include "mecari/corpus.pb.h"
 #include "mecari/corpus/concatenate_corpora.h"
 #include "mecari/corpus/resegment_sentence.h"
+#include "mecari/corpus/sentence_has_accents.h"
 #include "mecari/japanese_lattice_mecari.h"
 #include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_model.pb.h"
@@ -144,6 +145,10 @@ class PitchAccentTrainer {
     return feature_extractor_.get();
   }
 
+  bool has_training_examples() const { return HasPitchLabels(train_corpus_); }
+
+  bool has_validation_examples() const { return HasPitchLabels(test_corpus_); }
+
   std::size_t num_examples() const {
     return train_corpus_.sentences_size() + test_corpus_.sentences_size();
   }
@@ -151,6 +156,14 @@ class PitchAccentTrainer {
   static constexpr char kTrainTimerName[] = "train-accent";
 
  private:
+  // Resegmentation can leave unlabeled fragments around a failed span.
+  static bool HasPitchLabels(const TrainingCorpus& corpus) {
+    for (const auto& sentence : corpus.sentences()) {
+      if (SentenceHasAccents(sentence)) return true;
+    }
+    return false;
+  }
+
   void RepopulateFeatureVectors();
   absl::Status BuildLearningInstances(bool is_test);
 

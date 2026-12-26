@@ -15,8 +15,10 @@
 #ifndef MECARI_CORPUS_RESEGMENT_SENTENCE_H_
 #define MECARI_CORPUS_RESEGMENT_SENTENCE_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -45,14 +47,12 @@ std::string MakeSummary(absl::string_view summary_prefix,
 }  // namespace resegment_sentence_internal
 
 template <typename AnalyzerT>
-absl::Status ResegmentSentence(const AnalyzerT& analyzer,
-                               typename AnalyzerT::lattice_type* lattice,
-                               bool has_accents,
-                               const AnnotatedSentence& sentence_for_analysis,
-                               const AnnotatedSentence& original_sentence,
-                               absl::string_view summary_prefix,
-                               TrainingCorpus* output_corpus,
-                               TrainingCorpus* failed_output_corpus) {
+absl::Status ResegmentSentence(
+    const AnalyzerT& analyzer, typename AnalyzerT::lattice_type* lattice,
+    bool has_accents, const AnnotatedSentence& sentence_for_analysis,
+    const AnnotatedSentence& original_sentence,
+    absl::string_view summary_prefix, TrainingCorpus* output_corpus,
+    TrainingCorpus* failed_output_corpus, bool report_inserted_nodes = false) {
   using ::mecari::resegment_sentence_internal::MakeSummary;
   using ::mecari::resegment_sentence_internal::SentenceForSummary;
 
@@ -94,12 +94,12 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
         failed_output_corpus);
   }
 
-  // OOV '*' fallback nodes matched against empty pronunciation are rewritten to
-  // kEmptyPron during compound re-segmentation. Emit them as LITERAL tokens so
-  // downstream training and evaluation do not turn them into synthetic
-  // constraint_dummy nodes or unfixable empty-vs-'*' mismatches.
   using NodeT = typename AnalyzerT::lattice_type::value_type;
   for (NodeT* node : nodes) {
+    // OOV '*' fallback nodes matched against empty pronunciation are rewritten
+    // to kEmptyPron during compound re-segmentation. Emit them as LITERAL
+    // tokens to avoid synthetic constraint_dummy nodes and empty-vs-'*'
+    // mismatches.
     if (node->has_attribute(NodeT::UNK_NODE) &&
         node->has_attribute(NodeT::ANNOTATION_MATCH) &&
         !node->has_attribute(NodeT::ANNOTATION_INSERTED) &&
@@ -112,18 +112,18 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
   }
 
   AnnotatedSentence full_sentence;
-
-  ABSL_RETURN_IF_ERROR(PopulateAnalyzerResult(lattice->text(), nodes,
-                                              &full_sentence,
-                                              /*use_oracle_accent=*/true));
+  std::vector<int> inserted_tokens;
+  ABSL_RETURN_IF_ERROR(PopulateAnalyzerResult(
+      lattice->text(), nodes, &full_sentence, /*use_oracle_accent=*/true,
+      report_inserted_nodes ? &inserted_tokens : nullptr));
 
   // Post analysis, we have a sentence that is a sequence of non-COMPOUND and
   // non-consecutive COMPOUND tokens, e.g.:
   //
   //   TOKEN TOKEN COMPOUND TOKEN TOKEN LITERAL TOKEN ANY_SIL TOKEN
   //
-  // The non-"sil" COMPOUND tokens represent tokens that could not be matched to
-  // the lattice.
+  // A matched wildcard pause and an inserted pause can both serialize as
+  // COMPOUND with pron "sil". Only a real match is usable for uptraining.
   //
   // Now we split the output into successful and failed sentence, breaking on
   // COMPOUND tokens (i.e. tokens that we were unable to match), e.g.:
@@ -132,11 +132,13 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
   //   failed_sentence: COMPOUND
   //   successful_sentence: TOKEN TOKEN LITERAL TOKEN ANY_SIL TOKEN
   AnnotatedSentence output_sentence;
-  for (const auto& token : full_sentence.tokens()) {
+  for (int i = 0; i < full_sentence.tokens_size(); ++i) {
+    const Token& token = full_sentence.tokens(i);
+    const bool inserted =
+        std::binary_search(inserted_tokens.begin(), inserted_tokens.end(), i);
     const bool is_any_sil =
         token.pron_parts_size() == 1 && token.pron_parts(0).pron() == kAnySil;
-    if (token.token_type() == Token::COMPOUND && !is_any_sil) {
-      // in order to utilize the partially annotated part as much as possible.
+    if (inserted || (token.token_type() == Token::COMPOUND && !is_any_sil)) {
       ABSL_RETURN_IF_ERROR(
           add_sentence(output_sentence,
                        MakeSummary(summary_prefix, original_sentence_summary),
@@ -174,7 +176,8 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
                                absl::string_view summary_prefix,
                                bool fallback_without_accents,
                                TrainingCorpus* output_corpus,
-                               TrainingCorpus* failed_output_corpus) {
+                               TrainingCorpus* failed_output_corpus,
+                               bool report_inserted_nodes = false) {
   AnnotatedSentence sentence_for_analysis, failed_accents_sentence;
   typename AnalyzerT::lattice_type lattice;
 
@@ -190,9 +193,10 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
   const std::size_t original_success_size = output_corpus->sentences_size();
   const std::size_t original_failed_size =
       failed_output_corpus->sentences_size();
-  ABSL_RETURN_IF_ERROR(ResegmentSentence(
-      analyzer, &lattice, has_accents, sentence_for_analysis, sentence,
-      summary_prefix, output_corpus, failed_output_corpus));
+  ABSL_RETURN_IF_ERROR(
+      ResegmentSentence(analyzer, &lattice, has_accents, sentence_for_analysis,
+                        sentence, summary_prefix, output_corpus,
+                        failed_output_corpus, report_inserted_nodes));
   const bool success =
       original_failed_size == failed_output_corpus->sentences_size();
 
@@ -211,7 +215,8 @@ absl::Status ResegmentSentence(const AnalyzerT& analyzer,
     resegment_sentence_internal::ClearAccents(&sentence_for_analysis);
     ABSL_RETURN_IF_ERROR(ResegmentSentence(
         analyzer, &lattice, /*has_accents=*/false, sentence_for_analysis,
-        sentence, summary_prefix, output_corpus, failed_output_corpus));
+        sentence, summary_prefix, output_corpus, failed_output_corpus,
+        report_inserted_nodes));
   }
   return absl::OkStatus();
 }

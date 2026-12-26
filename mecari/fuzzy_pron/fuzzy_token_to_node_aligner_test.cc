@@ -220,6 +220,209 @@ TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, Basic) {
   }
 }
 
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsLossOfFlatAccent) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "か"
+      accent { begin_group: true }
+    }
+    pron_parts { pron: "き" }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("カキ");
+  node.set_prons({{"かき"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {
+      {0, 0}, {3, 3}, {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest,
+             RejectsExtendingAccentToUnlabeledMora) {
+  // No phrase start here: this must fail because of coverage alone.
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts { pron: "か" }
+    pron_parts {
+      pron: "き"
+      accent { type: 1 }
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("カキ");
+  node.set_prons({{"かき"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {
+      {0, 0}, {3, 3}, {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, CoverageCanChangeBetweenSubnodes) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "か"
+      accent { begin_group: true type: 1 }
+    }
+    pron_parts { pron: "き" }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("カキ");
+  node.set_prons({{"か"}, {"き"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {
+      {0, 0}, {3, 3}, {6, 6}};
+
+  EXPECT_TRUE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  ASSERT_TRUE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_EQ(NodeOracleAccentsDebugString(node), "^か! き");
+  EXPECT_FALSE(node.subnodes[1].oracle_accent().has_value());
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, ChecksEachMoraInFuzzyContraction) {
+  // Both input moras map to one output mora in the same alignment pair.
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "ぐ"
+      accent { begin_group: true }
+    }
+    pron_parts { pron: "あ" }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("グァ");
+  node.set_prons({{"ぐぁ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest,
+             ChecksUnlabeledFirstMoraInFuzzyContraction) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts { pron: "ぐ" }
+    pron_parts {
+      pron: "あ"
+      accent {}
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("グァ");
+  node.set_prons({{"ぐぁ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsPhraseStartInsideContraction) {
+  // Both input moras are flat and labeled, but only the first phrase start
+  // can be represented when ぐあ contracts to one mora.
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "ぐ"
+      accent { begin_group: true }
+    }
+    pron_parts {
+      pron: "あ"
+      accent { begin_group: true }
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("グァ");
+  node.set_prons({{"ぐぁ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(node.subnodes[0].oracle_accent().has_value());
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsCoverageChangeInsideYoon) {
+  // The small kana joins the preceding kana before mora alignment.
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "き"
+      accent { begin_group: true }
+    }
+    pron_parts { pron: "ゃ" }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("キャ");
+  node.set_prons({{"きゃ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsUnlabeledFirstMoraInsideYoon) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts { pron: "き" }
+    pron_parts {
+      pron: "ゃ"
+      accent {}
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("キャ");
+  node.set_prons({{"きゃ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsPhraseStartInsideYoon) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "き"
+      accent { begin_group: true }
+    }
+    pron_parts {
+      pron: "ゃ"
+      accent { begin_group: true }
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("キャ");
+  node.set_prons({{"きゃ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+}
+
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, AllowsFlatContinuationInsideYoon) {
+  const Token token = ParseTextProtoOrDie(R"pb(
+    pron_parts {
+      pron: "き"
+      accent { begin_group: true }
+    }
+    pron_parts {
+      pron: "ゃ"
+      accent { type: 0 }
+    }
+  )pb");
+  auto aligner = this->MakeAligner(token);
+  TypeParam node("キャ");
+  node.set_prons({{"きゃ"}});
+  const std::vector<std::pair<std::size_t, std::size_t>> alignment = {{0, 0},
+                                                                      {6, 6}};
+
+  EXPECT_TRUE(aligner.CanPopulateMatchedAccent(0, 0, alignment, &node));
+  ASSERT_TRUE(aligner.PopulateMatchedAccent(0, 0, alignment, &node));
+  const auto accent = node.subnodes[0].oracle_accent();
+  ASSERT_TRUE(accent.has_value());
+  EXPECT_TRUE(accent->phrase_start);
+  EXPECT_EQ(accent->type, 0);
+}
+
 TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, TokenPronPartLongerThanSubNode) {
   using Node = TypeParam;
 
@@ -466,14 +669,18 @@ TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, BoundaryMismatch) {
   EXPECT_EQ(NodeOracleAccentsDebugString(node), "ずらたんいぶらひもゔぃっち");
 }
 
-REGISTER_TYPED_TEST_SUITE_P(FuzzyTokenToNodeAlignerTest, Basic,
-                            TokenPronPartLongerThanSubNode,
-                            FuzzyMatchSameLengthPronMultipleParts,
-                            FuzzyMatchSameMoraCountLongerPron,
-                            FuzzyMatchSameMoraCountShorterPron,
-                            FuzzyMatchFewerMora,
-                            FuzzyMatchAccentShiftElongatedToSmall,
-                            FuzzyMatchMoreMora, BoundaryMismatch);
+REGISTER_TYPED_TEST_SUITE_P(
+    FuzzyTokenToNodeAlignerTest, Basic, RejectsLossOfFlatAccent,
+    RejectsExtendingAccentToUnlabeledMora, CoverageCanChangeBetweenSubnodes,
+    ChecksEachMoraInFuzzyContraction,
+    ChecksUnlabeledFirstMoraInFuzzyContraction,
+    RejectsPhraseStartInsideContraction, RejectsCoverageChangeInsideYoon,
+    RejectsUnlabeledFirstMoraInsideYoon, RejectsPhraseStartInsideYoon,
+    AllowsFlatContinuationInsideYoon, TokenPronPartLongerThanSubNode,
+    FuzzyMatchSameLengthPronMultipleParts, FuzzyMatchSameMoraCountLongerPron,
+    FuzzyMatchSameMoraCountShorterPron, FuzzyMatchFewerMora,
+    FuzzyMatchAccentShiftElongatedToSmall, FuzzyMatchMoreMora,
+    BoundaryMismatch);
 
 INSTANTIATE_TYPED_TEST_SUITE_P(MecabNode, FuzzyTokenToNodeAlignerTest,
                                JapaneseNodeMecab);

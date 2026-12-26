@@ -41,9 +41,11 @@
 #include "mecari/counter_suffix/suffix_word_verbalizer.lite.fbs.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer_rules.lite.fbs.h"
 #include "mecari/filesystem.h"
+#include "mecari/japanese_analyzer_linear.h"
 #include "mecari/japanese_analyzer_linear_for_train.h"
 #include "mecari/japanese_analyzer_linear_pron_only.h"
 #include "mecari/japanese_analyzer_linear_pron_only_resources.h"
+#include "mecari/japanese_analyzer_linear_resources.h"
 #include "mecari/japanese_feature_extractor.h"
 #include "mecari/japanese_feature_extractor.lite.fbs.h"
 #include "mecari/japanese_feature_extractor_config.lite.fbs.h"
@@ -939,6 +941,596 @@ TEST(TrainerTest,
       EXPECT_EQ(fi->idFromFingerprint(20u), 1u);
     }
   }
+}
+
+// Neither fingerprint occurs in the tiny corpus. Resetting either scorer
+// instead of loading its fixed8 weights would silently drop these features.
+flatbuffers::Offset<subako_nlp::FeatureIndexerData> Fixed8Indexer(
+    flatbuffers::FlatBufferBuilder& fbb, float weight) {
+  const auto keys = subako_nlp::BuildFeatureKeysData({10, 20}, fbb);
+  std::vector<float> codebook(256);
+  codebook[1] = weight;
+  codebook[2] = -weight;
+  const auto values = fbb.CreateVector(codebook);
+  const auto indices = fbb.CreateVector(std::vector<std::uint8_t>{1, 2});
+  const auto weights =
+      subako_nlp::CreateFeatureWeightsQuantizedFixed8(fbb, values, indices);
+  return subako_nlp::CreateFeatureIndexerData(
+      fbb, keys, subako_nlp::FeatureWeightsData::FeatureWeightsQuantizedFixed8,
+      weights.Union(), kTrainerHashFunction);
+}
+
+absl::StatusOr<std::string> MakeUptrainingModel() {
+  ABSL_ASSIGN_OR_RETURN(auto fixture, MakeMinimalLinearModelFixture({
+                                          {"空", "そら"},
+                                          {"空", "から"},
+                                          {"配列", "はいれつ"},
+                                          {"コード", "こーど"},
+                                          {"東京", "とーきょー"},
+                                          {"東京", "ひがしきょー"},
+                                          {"を", "お"},
+                                          {"見る", "みる"},
+                                          {"。", "sil-m"},
+                                      }));
+  flatbuffers::FlatBufferBuilder node, accent, model;
+  const auto trie = node.CreateVector(std::vector<std::uint8_t>{});
+  const auto path_config = CreateJapaneseFeatureExtractorConfig(
+      node, /*left_context_width=*/2, trie, /*version=*/3);
+  node.Finish(CreateJapaneseFeatureExtractorData(node, path_config,
+                                                 Fixed8Indexer(node, 0.75f)));
+  const auto pitch_config = CreateJapaneseAccentFeatureExtractorConfig(
+      accent, JapaneseAccentFeatureExtractor::kLatestVersion);
+  accent.Finish(CreateJapaneseAccentFeatureExtractorData(
+      accent, pitch_config, Fixed8Indexer(accent, 0.25f)));
+  const auto populator =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(fixture.lp_fbb, &model);
+  const auto path = subako_nlp::CreateVectorFromFlatBufferBuilder(node, &model);
+  const auto pitch =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(accent, &model);
+  FinishJapaneseAnalyzerWithLinearNodeAndAccentScorerDataBuffer(
+      model, CreateJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+                 model, populator, path, pitch));
+  return std::string(reinterpret_cast<const char*>(model.GetBufferPointer()),
+                     model.GetSize());
+}
+
+struct UptrainInputs {
+  absl::string_view train;
+  absl::string_view validation;
+  absl::string_view dictionary;
+  bool accent_only = false;
+  bool skip_accent = false;
+  bool allow_alignment_failures = false;
+  std::string* out_metrics_path = nullptr;
+};
+
+absl::StatusOr<std::string> Uptrain(absl::string_view base,
+                                    const UptrainInputs& inputs) {
+  static int uptrain_run_id = 0;
+  const std::string prefix =
+      absl::StrCat(::testing::TempDir(), "/uptrain_", ++uptrain_run_id);
+  if (inputs.out_metrics_path != nullptr) {
+    *inputs.out_metrics_path = absl::StrCat(prefix, ".metrics");
+  }
+  TrainerSpec spec;
+  spec.set_model_prefix(prefix);
+  spec.set_initial_model(absl::StrCat(prefix, ".bin"));
+  spec.set_allow_uptraining_alignment_failures(inputs.allow_alignment_failures);
+  ABSL_RETURN_IF_ERROR(filesystem::SetContents(spec.initial_model(), base,
+                                               /*is_binary=*/true));
+  if (!inputs.dictionary.empty()) {
+    spec.add_dictionary_data(absl::StrCat(prefix, ".ltsv"));
+    ABSL_RETURN_IF_ERROR(
+        filesystem::SetContents(spec.dictionary_data(0), inputs.dictionary));
+  }
+  const std::string train = absl::StrCat(prefix, "_train.mcorpus");
+  const std::string dev = absl::StrCat(prefix, "_dev.mcorpus");
+  ABSL_RETURN_IF_ERROR(filesystem::SetContents(train, inputs.train));
+  ABSL_RETURN_IF_ERROR(filesystem::SetContents(dev, inputs.validation));
+  JapaneseTrainerSpec ja;
+  ja.set_output_model_type(JapaneseTrainerSpec::OUTPUT_LINEAR);
+  ja.set_populate_lexical_accents(true);
+  auto& path = *ja.mutable_path_trainer_spec();
+  auto& pitch = *ja.mutable_pitch_accent_trainer_spec();
+  path.mutable_optimizer_params()->mutable_arow_fobos()->set_r(0.5);
+  path.mutable_optimizer_params()->mutable_arow_fobos()->set_c(0.0001);
+  *pitch.mutable_optimizer_params() = path.optimizer_params();
+  path.set_max_epochs(10);
+  pitch.set_max_epochs(10);
+  if (inputs.skip_accent) {
+    pitch.set_skip_train(true);
+  }
+  if (inputs.accent_only) {
+    path.set_skip_train(true);
+    pitch.add_accent_only_training_data(train);
+    pitch.add_accent_only_test_data(dev);
+  } else {
+    spec.add_training_data(train);
+    spec.add_test_data(dev);
+  }
+  if (!spec.mutable_language_spec()->PackFrom(ja)) {
+    return absl::InternalError("Failed to pack JapaneseTrainerSpec");
+  }
+  ABSL_RETURN_IF_ERROR(Trainer::RunTrainPipeline(spec, 1));
+  return filesystem::GetContents(absl::StrCat(prefix, ".model"),
+                                 /*is_binary=*/true);
+}
+
+absl::string_view Bytes(const flatbuffers::Vector<std::uint8_t>* data) {
+  return {reinterpret_cast<const char*>(data->data()), data->size()};
+}
+
+void ExpectWeight(const subako_nlp::FeatureIndexerData* data, float weight) {
+  const auto indexer = subako_nlp::FeatureIndexer::New(data);
+  ABSL_ASSERT_OK(indexer->status());
+  const auto id = indexer->idFromFingerprint(10);
+  ASSERT_NE(id, subako_nlp::IndexedFloatFeature::kInvalidIndex);
+  EXPECT_EQ(indexer->GetWeight(id), weight);
+}
+
+void ExpectPredictions(const std::string& model, absl::string_view pron,
+                       int accent) {
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto resources,
+      OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(model.data()));
+  JapaneseAnalyzerLinear<> analyzer(std::move(resources));
+  JapaneseLatticeMecari lattice;
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto nodes, analyzer.Analyze("空配列を見る", &lattice, nullptr));
+  ASSERT_FALSE(nodes.empty());
+  EXPECT_EQ(nodes.front()->surface(), "空");
+  EXPECT_EQ(nodes.front()->concat_pron(), pron);
+  JapaneseLatticeMecari pitch_lattice;
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto words,
+      analyzer.Analyze("コードを見る", &pitch_lattice, nullptr));
+  ABSL_ASSERT_OK(analyzer.PredictAccents(&pitch_lattice, words, nullptr));
+  ASSERT_FALSE(words.empty());
+  ASSERT_EQ(words.front()->surface(), "コード");
+  ASSERT_EQ(words.front()->subnodes.size(), 1u);
+  const auto* label = words.front()->subnodes[0].accent_label;
+  ASSERT_NE(label, nullptr);
+  const auto predicted = label->GetPredictedAccent();
+  ASSERT_TRUE(predicted.has_value());
+  EXPECT_EQ(predicted->type, accent);
+}
+
+TEST(TrainerTest, RunTrainPipelineUptrainLinearModelWithDictPronAndPitch) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto before,
+      Uptrain(base,
+              {
+                  .train = "空配列{そらはいれつ}を見る\nコード(^こ!ーど)を(お)"
+                           "見る(^み!る)\n",
+                  .validation = "空配列{そらはいれつ}\nコード(^こ!ーど)\n",
+              }));
+  ExpectPredictions(before, "そら", 1);
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto after,
+      Uptrain(before,
+              {
+                  .train = "SIMD(^し!むど)を(お)見る(^み!る)\n空配列{"
+                           "からはいれつ}を見る\n"
+                           "コード(^こーど)を(お)見る(^み!る)\n",
+                  .validation =
+                      "SIMD{しむど}\n空配列{からはいれつ}\nコード(^こーど)\n",
+                  .dictionary = "surface:SIMD\tpron:しむど_1\n",
+              }));
+  ExpectPredictions(after, "から", 0);
+  const auto* root =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(after.data());
+  ExpectWeight(root->node_scorer_nested_root()->indexer(), 0.75f);
+  ExpectWeight(root->accent_scorer_nested_root()->indexer(), 0.25f);
+  const auto* original =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(base.data());
+  EXPECT_EQ(
+      Bytes(root->lattice_populator_nested_root()->suffix_word_verbalizer()),
+      Bytes(
+          original->lattice_populator_nested_root()->suffix_word_verbalizer()));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto resources,
+      OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(after.data()));
+  const auto* lexicon =
+      resources.lattice_populator_resources.AsResources().dictionary;
+  ASSERT_NE(lexicon, nullptr);
+  EXPECT_TRUE(lexicon->Contains("東京", "とーきょー"));
+  EXPECT_TRUE(lexicon->Contains("東京", "ひがしきょー"));
+  EXPECT_TRUE(lexicon->Contains("空", "そら"));
+  EXPECT_TRUE(lexicon->Contains("空", "から"));
+  EXPECT_TRUE(lexicon->Contains("simd", "しむど"));
+  JapaneseAnalyzerLinear<> analyzer(std::move(resources));
+  for (absl::string_view text : {"SIMDを見る", "simdを見る"}) {
+    JapaneseLatticeMecari lattice;
+    ABSL_ASSERT_OK_AND_ASSIGN(const auto nodes,
+                              analyzer.Analyze(text, &lattice, nullptr));
+    ASSERT_FALSE(nodes.empty());
+    EXPECT_EQ(nodes.front()->concat_pron(), "しむど");
+  }
+}
+
+TEST(TrainerTest, ScratchTrainingRejectsOnlyValidationAccentsAfterAlignment) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto fixture,
+                            MakeMinimalLinearModelFixture(
+                                {{"コード", "こーど"}, {"東京", "とーきょー"}},
+                                /*with_cached_initial_scorers=*/true));
+  JapaneseTrainerSpec ja;
+  ja.set_output_model_type(JapaneseTrainerSpec::OUTPUT_LINEAR);
+  ja.mutable_path_trainer_spec()->set_skip_train(true);
+  TrainerSpec spec;  // No initial_model: use scratch corpus resegmentation.
+  ASSERT_TRUE(spec.mutable_language_spec()->PackFrom(ja));
+  spec.add_training_data(
+      absl::StrCat(::testing::TempDir(), "/scratch.mcorpus"));
+  spec.add_test_data(
+      absl::StrCat(::testing::TempDir(), "/scratch_dev.mcorpus"));
+  // The only training accent cannot be aligned: 東京 has just one part,
+  // but only 東 has pitch. The validation accent still aligns.
+  ABSL_ASSERT_OK(filesystem::SetContents(
+      spec.training_data(0), "コード{こーど}東(^とー)京{きょー}\n"));
+  ABSL_ASSERT_OK(
+      filesystem::SetContents(spec.test_data(0), "コード(^こーど)\n"));
+
+  Trainer trainer(&spec, fixture.initial_model());
+  ABSL_ASSERT_OK(trainer.status());
+  TextDictionary dictionary;
+  const auto result = trainer.Train(spec, /*num_lattice_builder_threads=*/1,
+                                    TextDictionary{}, dictionary);
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(),
+              testing::HasSubstr("No training pitch accents aligned"));
+}
+
+TEST(TrainerTest, ValidationAccentsAlonePreservePretrainedPitchScorer) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto after,
+      Uptrain(base,
+              {
+                  .train = "空配列{からはいれつ}を見る\n空配列{からはいれつ}\n",
+                  .validation = "空(^から)配列(は!いれつ)\n",
+              }));
+  const auto* before =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(base.data());
+  const auto* result =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(after.data());
+  EXPECT_EQ(Bytes(before->accent_scorer()), Bytes(result->accent_scorer()));
+  EXPECT_NE(Bytes(before->node_scorer()), Bytes(result->node_scorer()));
+  ExpectWeight(result->node_scorer_nested_root()->indexer(), 0.75f);
+}
+
+TEST(TrainerTest, AccentOnlyUptrainingNeedsNoCommonCorpora) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto after,
+      Uptrain(base, {
+                        .train = "コード(^こ!ーど)を(お)見る(^み!る)\n",
+                        .validation = "コード(^こ!ーど)\n",
+                        .accent_only = true,
+                    }));
+  const auto* before =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(base.data());
+  const auto* result =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(after.data());
+  EXPECT_EQ(Bytes(before->node_scorer()), Bytes(result->node_scorer()));
+  EXPECT_NE(Bytes(before->accent_scorer()), Bytes(result->accent_scorer()));
+  ExpectWeight(result->accent_scorer_nested_root()->indexer(), 0.25f);
+}
+
+TEST(TrainerTest, RejectsUnsupervisedUptrainingSplits) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  EXPECT_EQ(Uptrain(base, {.train = "東京を見る\n",
+                           .validation = "東京{とーきょー}\n"})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Uptrain(base, {.train = "東京{とーきょー}\n",
+                           .validation = "東京を見る\n"})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Uptrain(base, {.train = "空[東京配列]{ねこ}を見る\n",
+                           .validation = "東京{とーきょー}\n"})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Uptrain(base, {.train = "東京{とーきょー}\n",
+                           .validation = "東京(^とーきょー)\n",
+                           .accent_only = true})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(Uptrain(base, {.train = "東京(^とーきょー)\n",
+                           .validation = "東京{とーきょー}\n",
+                           .accent_only = true})
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
+TEST(TrainerTest, UptrainingRejectsPartialTrainingAlignment) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  const auto result = Uptrain(
+      base, {
+                .train = "コード{こーど}。{sil-m}東京配列{ねこ}を見る\n",
+                .validation = "コード{こーど}\n",
+            });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("training"));
+  EXPECT_THAT(result.status().message(),
+              testing::HasSubstr("_train.mcorpus:1"));
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("東京配列"));
+}
+
+TEST(TrainerTest, UptrainingRejectsInsertedValidationPronunciation) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  // 東京 is in the lexicon, but ねこ would only exist during training.
+  const auto result =
+      Uptrain(base, {
+                        .train = "コード{こーど}\n",
+                        .validation = "コード{こーど}\n東京{ねこ}\n",
+                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("validation"));
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("東京"));
+}
+
+TEST(TrainerTest, UptrainingRejectsInsertedWildcardPause) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  const auto result = Uptrain(base, {
+                                        .train = "コード(^こーど)東京{sil}\n",
+                                        .validation = "コード(^こーど)\n",
+                                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("東京"));
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("sil"));
+}
+
+TEST(TrainerTest, UptrainingAcceptsMatchedWildcardPausesAndPartialPitch) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK(
+      Uptrain(base,
+              {
+                  .train = "コード(^こーど)を{お}見る{みる}。。{sil}\n",
+                  .validation = "コード(^こーど)。{sil}\n",
+              })
+          .status());
+}
+
+TEST(TrainerTest, PermissiveUptrainingDropsInsertedPauseOnly) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  std::string metrics_path;
+  ABSL_ASSERT_OK(Uptrain(base,
+                         {
+                             .train = "コード(^こーど)東京{sil}見る(^み!る)\n",
+                             .validation = "コード(^こーど)。{sil}\n",
+                             .allow_alignment_failures = true,
+                             .out_metrics_path = &metrics_path,
+                         })
+                     .status());
+  // The two valid spans on either side become separate training examples.
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto metrics,
+                            filesystem::GetContents(metrics_path));
+  EXPECT_THAT(metrics, testing::HasSubstr("\ntrain/segmentation/size\t2\n"));
+}
+
+TEST(TrainerTest, UptrainingRejectsLostPartialPitchInsideSubnode) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  // The first accent survives. The second would be lost when 東 and 京
+  // become a single pronunciation part with no label on its last mora.
+  const auto result = Uptrain(
+      base, {
+                .train = "コード(^こーど)。{sil-m}東(^とー)京{きょー}\n",
+                .validation = "コード(^こーど)\n",
+            });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("pitch"));
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("東京"));
+}
+
+TEST(TrainerTest, UptrainingAcceptsMixedLabelsAcrossPronunciationParts) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  // The additional two-part reading can represent the partial pitch label.
+  ABSL_ASSERT_OK(Uptrain(base,
+                         {
+                             .train = "東(^とー)京{きょー}\n",
+                             .validation = "コード(^こーど)\n",
+                             .dictionary = "surface:東京\tpron:とー きょー\n",
+                             .accent_only = true,
+                         })
+                     .status());
+}
+
+TEST(TrainerTest, PermissiveUptrainingKeepsSurvivingPitchLabels) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK(
+      Uptrain(base,
+              {
+                  .train = "コード(^こーど)。{sil-m}東(^とー)京{きょー}\n",
+                  .validation = "コード(^こーど)\n",
+                  .accent_only = true,
+                  .allow_alignment_failures = true,
+              })
+          .status());
+}
+
+TEST(TrainerTest, JointUptrainingRequiresPitchValidationWhenTrainingPitch) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  const auto result = Uptrain(base, {
+                                        .train = "コード(^こーど)\n",
+                                        .validation = "コード{こーど}\n",
+                                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("validation"));
+}
+
+TEST(TrainerTest, UptrainingRejectsUnalignablePitchBoundary) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  // The pronunciation matches 東京, but no phrase can start inside it.
+  const auto result =
+      Uptrain(base, {
+                        .train = "コード(^こーど)\n東(^とー)京(^きょー)\n",
+                        .validation = "コード(^こーど)\n",
+                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("pitch"));
+}
+
+TEST(TrainerTest, AccentOnlyUptrainingRejectsPartialValidationAlignment) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  const auto result =
+      Uptrain(base, {
+                        .train = "コード(^こーど)\n",
+                        .validation = "コード(^こーど)\n東京配列(^ね!こ)\n",
+                        .accent_only = true,
+                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("validation"));
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("東京配列"));
+}
+
+TEST(TrainerTest, PermissiveUptrainingStillRequiresUsableLabels) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  const auto result = Uptrain(base, {
+                                        .train = "空[東京配列]{ねこ}を見る\n",
+                                        .validation = "コード{こーど}\n",
+                                        .allow_alignment_failures = true,
+                                    });
+  EXPECT_EQ(result.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(result.status().message(), testing::HasSubstr("No aligned"));
+}
+
+TEST(TrainerTest, CountsOnlyLabeledFragmentsOnceAfterAlignmentFailure) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  // The first line has no labels. The second has one usable fragment before
+  // the pause and an impossible compound after it, followed by literal text.
+  std::string metrics_path;
+  ABSL_ASSERT_OK(Uptrain(base,
+                         {
+                             .train = "東京を見る\nコード(^こ!ーど)。{sil-m}"
+                                      "東京配列(^ね!こ)を見る\n",
+                             .validation = "コード(^こ!ーど)\n",
+                             .allow_alignment_failures = true,
+                             .out_metrics_path = &metrics_path,
+                         })
+                     .status());
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto metrics,
+                            filesystem::GetContents(metrics_path));
+  EXPECT_THAT(metrics, testing::HasSubstr("\ntrain/segmentation/size\t1\n"));
+}
+
+TEST(TrainerTest, PathOnlyUptrainingOnPitchModelPreservesPitchScorer) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto after,
+      Uptrain(base, {
+                        .train = "空配列{からはいれつ}を見る\n",
+                        .validation = "空配列{からはいれつ}\n",
+                        .skip_accent = true,
+                    }));
+  const auto* before =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(base.data());
+  const auto* result =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(after.data());
+  EXPECT_EQ(Bytes(before->accent_scorer()), Bytes(result->accent_scorer()));
+  EXPECT_NE(Bytes(before->node_scorer()), Bytes(result->node_scorer()));
+  ExpectWeight(result->node_scorer_nested_root()->indexer(), 0.75f);
+}
+
+TEST(TrainerTest, PitchOnlyUptrainingMergesDictionaryAdditions) {
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto base, MakeUptrainingModel());
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto after,
+      Uptrain(base, {
+                        .train = "SIMD(^し!むど)を(お)見る(^み!る)\n",
+                        .validation = "SIMD(^し!むど)\n",
+                        .dictionary = "surface:SIMD\tpron:しむど_1\n",
+                        .accent_only = true,
+                    }));
+  const auto* before =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(base.data());
+  const auto* result =
+      GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(after.data());
+  EXPECT_EQ(Bytes(before->node_scorer()), Bytes(result->node_scorer()));
+  EXPECT_NE(Bytes(before->accent_scorer()), Bytes(result->accent_scorer()));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto resources,
+      OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(after.data()));
+  ASSERT_NE(resources.lattice_populator_resources.AsResources().dictionary,
+            nullptr);
+  EXPECT_TRUE(
+      resources.lattice_populator_resources.AsResources().dictionary->Contains(
+          "simd", "しむど"));
+}
+
+TEST(TrainerTest, RunTrainPipelineUptrainPronOnlyModel) {
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const MinimalLinearModelFixture fixture,
+      MakeMinimalLinearModelFixture({{"東京", "とーきょー"}, {"です", "です"}},
+                                    /*with_cached_initial_scorers=*/true));
+
+  flatbuffers::FlatBufferBuilder pron_only_fbb;
+  const auto lp_vec = subako_nlp::CreateVectorFromFlatBufferBuilder(
+      fixture.lp_fbb, &pron_only_fbb);
+  const auto node_vec = subako_nlp::CreateVectorFromVector(
+      fixture.initial_model()->node_scorer(), &pron_only_fbb, /*alignment=*/16);
+  FinishJapaneseAnalyzerWithLinearNodeScorerDataBuffer(
+      pron_only_fbb, CreateJapaneseAnalyzerWithLinearNodeScorerData(
+                         pron_only_fbb, lp_vec, node_vec));
+
+  const std::string dir = ::testing::TempDir();
+  const std::string base_path = absl::StrCat(dir, "/uptrain_pron_only.bin");
+  ABSL_ASSERT_OK(filesystem::SetContents(
+      base_path, pron_only_fbb.GetBufferPointer(), pron_only_fbb.GetSize()));
+
+  const std::string dict_path = absl::StrCat(dir, "/uptrain_pron_only.ltsv");
+  ABSL_ASSERT_OK(
+      filesystem::SetContents(dict_path, "surface:Wasm\tpron:わずむ\n"));
+
+  const std::string corpus_path =
+      absl::StrCat(dir, "/uptrain_pron_only.mcorpus");
+  ABSL_ASSERT_OK(
+      filesystem::SetContents(corpus_path, "Wasm{わずむ}です{です}\n"));
+
+  const std::string out_prefix = absl::StrCat(dir, "/uptrain_pron_only_out");
+  JapaneseTrainerSpec ja_spec;
+  // Leave output_model_type at OUTPUT_LINEAR to verify RunTrainPipeline infers
+  // OUTPUT_LINEAR_PRON_ONLY and skips accent training for pron-only base
+  // models.
+  ja_spec.set_output_model_type(JapaneseTrainerSpec::OUTPUT_LINEAR);
+  auto* path_spec = ja_spec.mutable_path_trainer_spec();
+  path_spec->mutable_optimizer_params()->mutable_arow_fobos()->set_r(0.5);
+  path_spec->mutable_optimizer_params()->mutable_arow_fobos()->set_c(0.0001);
+  path_spec->set_max_epochs(5);
+  path_spec->set_best_tolerant_epochs(5);
+
+  TrainerSpec spec;
+  spec.set_initial_model(base_path);
+  spec.add_dictionary_data(dict_path);
+  spec.add_training_data(corpus_path);
+  spec.add_test_data(corpus_path);
+  spec.set_model_prefix(out_prefix);
+  ASSERT_TRUE(spec.mutable_language_spec()->PackFrom(ja_spec));
+
+  ABSL_ASSERT_OK(
+      Trainer::RunTrainPipeline(spec, /*num_lattice_builder_threads=*/1));
+
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      std::string out_bytes,
+      filesystem::GetContents(absl::StrCat(out_prefix, ".model"),
+                              /*is_binary=*/true));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto resources,
+      OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+          std::make_unique<std::string>(out_bytes)));
+  JapaneseAnalyzerLinearPronOnly<JapaneseLatticeMecari> analyzer(
+      std::move(resources));
+  JapaneseLatticeMecari lattice;
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto nodes,
+      analyzer.Analyze("Wasmです", &lattice, /*diagnostics=*/nullptr));
+  ASSERT_GE(nodes.size(), 1u);
+  EXPECT_EQ(nodes[0]->surface(), "Wasm");
+  EXPECT_EQ(nodes[0]->concat_pron(), "わずむ");
 }
 
 }  // namespace

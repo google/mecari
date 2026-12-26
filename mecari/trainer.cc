@@ -80,6 +80,7 @@
 #include "mecari/pron_type.h"
 #include "mecari/timer.h"
 #include "mecari/trainer_common.h"
+#include "mecari/uptraining.h"
 #include "subako_nlp/flatbuffers/flatbuffers_build.h"
 #include "subako_nlp/structured_perceptron/concurrent_feature_collector.h"
 #include "subako_nlp/structured_perceptron/feature_indexer.h"
@@ -243,12 +244,10 @@ absl::StatusOr<Trainer::TrainResult> Trainer::Train(
     const TrainerSpec& trainer_spec, std::size_t num_lattice_builder_threads,
     const TextDictionary& dictionary_entries_to_add_after_path_training,
     TextDictionary& text_dictionary) {
-  RET_CHECK_GT(online_trainer_->size(), 0);
-
   JapaneseTrainerSpec japanese_trainer_spec;
   RET_CHECK(trainer_spec.language_spec().UnpackTo(&japanese_trainer_spec));
-
   if (!japanese_trainer_spec.path_trainer_spec().skip_train()) {
+    RET_CHECK_GT(online_trainer_->size(), 0);
     ABSL_RETURN_IF_ERROR(ValidateLookupCacheSize(
         japanese_trainer_spec.path_trainer_spec().lookup_cache_size(),
         "PathTrainerSpec.lookup_cache_size"));
@@ -390,9 +389,30 @@ absl::StatusOr<Trainer::TrainResult> Trainer::Train(
         /*is_test=*/true, trainer_spec));
     ABSL_RETURN_IF_ERROR(AddPitchAccentOnlyExamples(/*is_test=*/false));
     ABSL_RETURN_IF_ERROR(AddPitchAccentOnlyExamples(/*is_test=*/true));
-    if (japanese_pitch_accent_trainer_->num_examples() == 0) {
-      LOG(INFO) << "Skipping Japanese pitch accent prediction training because "
-                   "there are no examples with pitch accents";
+    const bool uptraining = !trainer_spec.initial_model().empty();
+    const auto& pitch = *japanese_pitch_accent_trainer_;
+    const bool train_pitch = pitch.has_training_examples();
+    if (!uptraining && !train_pitch && pitch.has_validation_examples()) {
+      return absl::InvalidArgumentError(
+          "No training pitch accents aligned, but validation has pitch labels. "
+          "Check the training annotations and dictionary, or disable pitch "
+          "training with --ja_train_accent=false.");
+    }
+    if (uptraining && !train_pitch &&
+        japanese_trainer_spec.path_trainer_spec().skip_train()) {
+      return absl::InvalidArgumentError(
+          "Pitch-only uptraining requires aligned training accents. "
+          "Annotate pronunciations with (...) instead of {...}.");
+    }
+    if (uptraining && train_pitch && !pitch.has_validation_examples()) {
+      return absl::InvalidArgumentError(
+          "Pitch uptraining requires aligned validation accents for checkpoint "
+          "selection. Add pitch labels to --test_data or provide "
+          "--accent_only_test_data.");
+    }
+    if (!train_pitch) {
+      // BuildModelData copies the initial scorer when no replacement is built.
+      LOG(INFO) << "Skipping pitch training: no training examples with accents";
     } else {
       ABSL_ASSIGN_OR_RETURN(
           result.accent_scorer,
@@ -419,11 +439,19 @@ absl::StatusOr<Trainer::TrainResult> Trainer::Train(
 absl::StatusOr<flatbuffers::FlatBufferBuilder> Trainer::BuildModelData(
     const TrainResult& train_result, const TextDictionary& text_dictionary) {
   flatbuffers::FlatBufferBuilder fbb;
-  ABSL_ASSIGN_OR_RETURN(flatbuffers::FlatBufferBuilder dictionary_fbb,
-                        CompileDictionary(text_dictionary));
-  ABSL_ASSIGN_OR_RETURN(const auto lattice_populator_offset,
-                        BuildNestedJapaneseLatticePopulatorDataFromTrainerSpec(
-                            dictionary_fbb, japanese_trainer_spec_, fbb));
+  flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>>
+      lattice_populator_offset;
+  if (!trainer_spec_.initial_model().empty()) {
+    lattice_populator_offset =
+        CreateVectorFromVector(initial_model_data_->lattice_populator(), &fbb);
+  } else {
+    ABSL_ASSIGN_OR_RETURN(flatbuffers::FlatBufferBuilder dictionary_fbb,
+                          CompileDictionary(text_dictionary));
+    ABSL_ASSIGN_OR_RETURN(
+        lattice_populator_offset,
+        BuildNestedJapaneseLatticePopulatorDataFromTrainerSpec(
+            dictionary_fbb, japanese_trainer_spec_, fbb));
+  }
   const auto copy_or_build_scorer =
       [&fbb](const std::optional<flatbuffers::FlatBufferBuilder>& trained,
              const flatbuffers::Vector<std::uint8_t>* initial,
@@ -557,18 +585,27 @@ absl::Status Trainer::PopulatePredictedAndOracleCorpora(
   LOG(INFO) << "Generating predicted train and test corpora for the path model";
 
   google::protobuf::Arena eval_arena;
-  auto* training_corpus =
-      google::protobuf::Arena::Create<TrainingCorpus>(&eval_arena);
-  ABSL_RETURN_IF_ERROR(io::LoadTrainingCorpusFromFile(
-      absl::StrJoin(trainer_spec.training_data(), ","), training_corpus));
-  for (const auto& sentence : pruned_sentences_) {
-    *training_corpus->add_sentences() = sentence;
+  const TrainingCorpus* training_corpus = eval_train_corpus_;
+  if (training_corpus == nullptr) {
+    auto* loaded_training_corpus =
+        google::protobuf::Arena::Create<TrainingCorpus>(&eval_arena);
+    ABSL_RETURN_IF_ERROR(io::LoadTrainingCorpusFromFile(
+        absl::StrJoin(trainer_spec.training_data(), ","),
+        loaded_training_corpus));
+    for (const auto& sentence : pruned_sentences_) {
+      *loaded_training_corpus->add_sentences() = sentence;
+    }
+    training_corpus = loaded_training_corpus;
   }
 
-  auto* test_corpus =
-      google::protobuf::Arena::Create<TrainingCorpus>(&eval_arena);
-  ABSL_RETURN_IF_ERROR(io::LoadTrainingCorpusFromFile(
-      absl::StrJoin(trainer_spec.test_data(), ","), test_corpus));
+  const TrainingCorpus* test_corpus = eval_test_corpus_;
+  if (test_corpus == nullptr) {
+    auto* loaded_test_corpus =
+        google::protobuf::Arena::Create<TrainingCorpus>(&eval_arena);
+    ABSL_RETURN_IF_ERROR(io::LoadTrainingCorpusFromFile(
+        absl::StrJoin(trainer_spec.test_data(), ","), loaded_test_corpus));
+    test_corpus = loaded_test_corpus;
+  }
 
   ABSL_RETURN_IF_ERROR(ProcessCorpusForEvaluation(
       online_trainer_->x(), *training_corpus, "train", &result->eval_metrics,
@@ -765,6 +802,9 @@ absl::Status Trainer::AddPitchAccentExamplesFromCommonCorpora(
   auto* corpus = google::protobuf::Arena::Create<TrainingCorpus>(&local_arena);
   const auto& data_paths =
       is_test ? trainer_spec.test_data() : trainer_spec.training_data();
+  if (!trainer_spec.initial_model().empty() && data_paths.empty()) {
+    return absl::OkStatus();  // Dedicated accent-only input.
+  }
   ABSL_RETURN_IF_ERROR(
       io::LoadTrainingCorpusFromFile(absl::StrJoin(data_paths, ","), corpus));
   if (!is_test) {
@@ -773,21 +813,7 @@ absl::Status Trainer::AddPitchAccentExamplesFromCommonCorpora(
     }
   }
 
-  TrainingCorpus examples, failed_examples;
-  ABSL_RETURN_IF_ERROR(GetAndResegmentPitchAccentExamples(
-      *analyzer_, *corpus, examples, failed_examples));
-  LOG(INFO) << "Re-segmented "
-            << strings::SimpleItoaWithCommas(examples.sentences_size())
-            << " pitch accent " << (is_test ? "test" : "training")
-            << " examples from common corpora";
-  if (!failed_examples.sentences().empty()) {
-    ABSL_ASSIGN_OR_RETURN(
-        std::string ltsv,
-        mecari::ToLTSV(failed_examples, kLTSVCorpusSentenceFlags));
-    LOG(WARNING) << ltsv;
-  }
-  return japanese_pitch_accent_trainer_->AddCorpus(is_test,
-                                                   std::move(examples));
+  return AddPitchAccentCorpus(is_test, *corpus);
 }
 
 absl::Status Trainer::AddPitchAccentOnlyExamples(bool is_test) {
@@ -813,33 +839,70 @@ absl::Status Trainer::AddPitchAccentOnlyExamples(bool is_test) {
     corpus = loaded_corpus;
   }
 
-  TrainingCorpus examples, failed_examples;
-  ABSL_RETURN_IF_ERROR(GetAndResegmentPitchAccentExamples(
-      *analyzer_, *corpus, examples, failed_examples));
+  return AddPitchAccentCorpus(is_test, *corpus);
+}
+
+absl::Status Trainer::AddPitchAccentCorpus(bool is_test,
+                                           const TrainingCorpus& corpus) {
+  TrainingCorpus examples;
+  if (!trainer_spec_.initial_model().empty()) {
+    ABSL_ASSIGN_OR_RETURN(
+        examples, uptraining::ResegmentPitchExamples(*analyzer_, corpus,
+                                                     trainer_spec_, is_test));
+  } else {
+    TrainingCorpus failed_examples;
+    ABSL_RETURN_IF_ERROR(GetAndResegmentPitchAccentExamples(
+        *analyzer_, corpus, examples, failed_examples));
+    if (!failed_examples.sentences().empty()) {
+      ABSL_ASSIGN_OR_RETURN(
+          std::string ltsv,
+          mecari::ToLTSV(failed_examples, kLTSVCorpusSentenceFlags));
+      LOG(WARNING) << ltsv;
+    }
+  }
   LOG(INFO) << "Re-segmented "
             << strings::SimpleItoaWithCommas(examples.sentences_size())
             << " pitch accent " << (is_test ? "test" : "training")
-            << " examples from pitch-accent only corpora";
-  if (!failed_examples.sentences().empty()) {
-    ABSL_ASSIGN_OR_RETURN(
-        std::string ltsv,
-        mecari::ToLTSV(failed_examples, kLTSVCorpusSentenceFlags));
-    LOG(WARNING) << ltsv;
-  }
+            << " examples";
   return japanese_pitch_accent_trainer_->AddCorpus(is_test,
                                                    std::move(examples));
 }
 
+namespace {
+
+struct PipelineData {
+  TrainingCorpus& training;
+  TrainingCorpus& validation;
+  std::unique_ptr<google::protobuf::Arena> arena;
+  TextDictionary dictionary;
+  TextDictionary lseq_dictionary;
+};
+
+absl::Status TrainAndSave(Trainer& trainer, const TrainerSpec& trainer_spec,
+                          std::size_t num_lattice_builder_threads,
+                          PipelineData data);
+
+}  // namespace
+
 // static
 absl::Status Trainer::RunTrainPipeline(
     const TrainerSpec& trainer_spec, std::size_t num_lattice_builder_threads) {
+  RET_CHECK(!trainer_spec.model_prefix().empty());
+  if (!trainer_spec.initial_model().empty()) {
+    ABSL_ASSIGN_OR_RETURN(auto inputs, uptraining::Prepare(trainer_spec));
+    Trainer trainer(&inputs.spec,
+                    GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+                        inputs.model.GetBufferPointer()));
+    ABSL_RETURN_IF_ERROR(trainer.status());
+    trainer.SetEvaluationCorpora(&inputs.training, &inputs.validation);
+    return TrainAndSave(
+        trainer, inputs.spec, num_lattice_builder_threads,
+        {.training = inputs.training, .validation = inputs.validation});
+  }
+
   RET_CHECK_GT(trainer_spec.training_data_size(), 0);
   RET_CHECK_GT(trainer_spec.test_data_size(), 0);
   RET_CHECK_GT(trainer_spec.dictionary_data_size(), 0);
-  RET_CHECK(!trainer_spec.model_prefix().empty());
-  ABSL_ASSIGN_OR_RETURN(
-      const std::string model_prefix,
-      filesystem::ExpandUserHome(trainer_spec.model_prefix()));
 
   JapaneseTrainerSpec japanese_trainer_spec;
   if (!trainer_spec.language_spec().UnpackTo(&japanese_trainer_spec))
@@ -990,33 +1053,50 @@ absl::Status Trainer::RunTrainPipeline(
         training_corpus.sentences().end());
   }
 
-  // Adds training data to the trainer class.
+  return TrainAndSave(trainer, trainer_spec, num_lattice_builder_threads,
+                      {.training = training_corpus,
+                       .validation = test_corpus,
+                       .arena = std::move(proto_arena),
+                       .dictionary = std::move(text_dictionary),
+                       .lseq_dictionary = std::move(lseq_dictionary)});
+}
+
+namespace {
+
+absl::Status TrainAndSave(Trainer& trainer, const TrainerSpec& trainer_spec,
+                          std::size_t num_lattice_builder_threads,
+                          PipelineData data) {
+  ABSL_ASSIGN_OR_RETURN(
+      const std::string model_prefix,
+      filesystem::ExpandUserHome(trainer_spec.model_prefix()));
+  const bool uptraining = !trainer_spec.initial_model().empty();
+  // Shared data must outlive the instances that Train decodes.
   auto shared_data_train = trainer.MakeSharedData();
-
-  trainer.InitLatticeBuilder(num_lattice_builder_threads);
-
-  TextDictionary unknown_tokens_train;
-  ABSL_RETURN_IF_ERROR(
-      trainer.PrepareDataset(training_corpus, /*is_test=*/false,
-                             unknown_tokens_train, shared_data_train,
-                             /*warmup_size=*/100000));
-  ABSL_RETURN_IF_ERROR(
-      PrintMostFrequentUnknownTokens(unknown_tokens_train, 50));
-
-  LOG(INFO) << "Loading test corpus";
   auto shared_data_test = trainer.MakeSharedTestData();
-  TextDictionary unknown_tokens_test;
-  ABSL_RETURN_IF_ERROR(trainer.PrepareDataset(
-      test_corpus, /*is_test=*/true, unknown_tokens_test, shared_data_test));
-  ABSL_RETURN_IF_ERROR(PrintMostFrequentUnknownTokens(unknown_tokens_test, 20));
+  TextDictionary unknown_tokens_train, unknown_tokens_test;
+  if (!uptraining || trainer.populate_best_path_features()) {
+    trainer.InitLatticeBuilder(num_lattice_builder_threads);
+    ABSL_RETURN_IF_ERROR(
+        trainer.PrepareDataset(data.training, /*is_test=*/false,
+                               unknown_tokens_train, shared_data_train,
+                               /*warmup_size=*/100000));
+    ABSL_RETURN_IF_ERROR(
+        PrintMostFrequentUnknownTokens(unknown_tokens_train, 50));
 
-  LOG(INFO) << "Freeing input corpora arena to release memory before path "
-               "training...";
-  proto_arena.reset();
+    LOG(INFO) << "Loading test corpus";
+    ABSL_RETURN_IF_ERROR(
+        trainer.PrepareDataset(data.validation, /*is_test=*/true,
+                               unknown_tokens_test, shared_data_test));
+    ABSL_RETURN_IF_ERROR(
+        PrintMostFrequentUnknownTokens(unknown_tokens_test, 20));
+  }
 
+  // Uptraining keeps the resegmented corpora for evaluation. Scratch
+  // training can release its much larger input arena and reload from disk.
+  data.arena.reset();
   ABSL_ASSIGN_OR_RETURN(auto train_result,
                         trainer.Train(trainer_spec, num_lattice_builder_threads,
-                                      lseq_dictionary, text_dictionary));
+                                      data.lseq_dictionary, data.dictionary));
   auto& model_metadata = train_result.model_metadata;
   JapaneseModelMetadata ja_model_metadata;
   CHECK(model_metadata.language_metadata().UnpackTo(&ja_model_metadata));
@@ -1037,7 +1117,7 @@ absl::Status Trainer::RunTrainPipeline(
   LOG(INFO) << "Saving model files...";
 
   ABSL_ASSIGN_OR_RETURN(const auto model_fbb,
-                        trainer.BuildModelData(train_result, text_dictionary));
+                        trainer.BuildModelData(train_result, data.dictionary));
   ABSL_RETURN_IF_ERROR(filesystem::SetContents(
       absl::StrCat(model_prefix, ".model"), model_fbb.GetBufferPointer(),
       model_fbb.GetSize()));
@@ -1065,4 +1145,5 @@ absl::Status Trainer::RunTrainPipeline(
   return absl::OkStatus();
 }
 
+}  // namespace
 }  // namespace mecari

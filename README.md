@@ -18,8 +18,8 @@ approach to data preparation was announced in a [presentation] at the NLP2024
 JLR Workshop.
 
 Mecari is trained using an online learning algorithm ([AROW]+[FOBOS]), making it
-possible to take a released Mecari model and continue training it on custom
-data.
+possible to take a released Mecari model and continue training it on custom data
+(see the [end-to-end uptraining example](mecari/examples/uptrain/README.md)).
 
 Mecari is powered by data structures and algorithms from [Subako NLP], a
 general-purpose NLP kitchen sink library.
@@ -97,6 +97,16 @@ The following auxiliary models are also released:
     Mecari models except `mecari_tenji.bin` and is also provided as a separate
     file for standalone use. See
     [mecari/foreign_script/foreign_to_kana/README.md](mecari/foreign_script/foreign_to_kana/README.md).
+
+## Uptraining
+
+To adapt a released model to your own vocabulary, pronunciation overrides, and
+pitch-accent patterns, see the end-to-end example in
+[`mecari/examples/uptrain/README.md`](mecari/examples/uptrain/README.md) or run:
+
+```bash
+./mecari/examples/uptrain/run.sh
+```
 
 ## Web Demo
 

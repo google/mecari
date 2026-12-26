@@ -180,6 +180,33 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "japanese_lexicon_export",
+    srcs = ["japanese_lexicon_export.cc"],
+    hdrs = ["japanese_lexicon_export.h"],
+    deps = [
+        ":japanese_dictionary_tag",
+        ":japanese_lexicon",
+        ":japanese_pronunciation_list_data",
+        "//mecari:corpus_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "japanese_lexicon_export_test",
+    srcs = ["japanese_lexicon_export_test.cc"],
+    deps = [
+        ":japanese_lexicon",
+        ":japanese_lexicon_data_cc_fbs",
+        ":japanese_lexicon_export",
+        "//mecari:corpus_cc_proto",
+        "//mecari/lexicon/builder:japanese_dictionary_builder",
+        "//mecari/testing:mecari_test_main",
+        "//mecari/testing:parse_text_proto",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
 cc_test(
     name = "japanese_lexicon_test",
     srcs = ["japanese_lexicon_test.cc"],

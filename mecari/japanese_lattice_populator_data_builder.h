@@ -36,5 +36,14 @@ BuildNestedJapaneseLatticePopulatorDataFromFiles(
     absl::string_view foreign_to_kana_model_path,
     JapaneseOutputType output_type, flatbuffers::FlatBufferBuilder* fbb);
 
+// Copies all embedded populator resources and `output_type` from
+// `base_populator`, replacing only the compiled dictionary with
+// `dictionary_fbb`.
+flatbuffers::Offset<flatbuffers::Vector<std::uint8_t>>
+BuildNestedJapaneseLatticePopulatorDataWithDictionary(
+    const JapaneseLatticePopulatorData& base_populator,
+    const flatbuffers::FlatBufferBuilder& dictionary_fbb,
+    flatbuffers::FlatBufferBuilder& fbb);
+
 }  // namespace mecari
 #endif  // MECARI_JAPANESE_LATTICE_POPULATOR_DATA_BUILDER_H_

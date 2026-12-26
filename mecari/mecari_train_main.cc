@@ -36,17 +36,30 @@
 #include "mecari/trainer_common.h"
 #include "subako_nlp/structured_perceptron/trainer/optimizer_params.pb.h"
 
+ABSL_FLAG(std::string, initial_model, "",
+          "Optional path to an existing Mecari linear model (.bin) to "
+          "continue training (uptrain) from. When set, --dictionary entries "
+          "are merged into the base model's lexicon, embedded populator "
+          "resources and feature configs are reused from the base model, and "
+          "training/test corpora are automatically re-segmented.");
+ABSL_FLAG(bool, allow_uptraining_alignment_failures, false,
+          "With --initial_model, warn and keep aligned fragments instead of "
+          "failing on an unaligned pronunciation or pitch annotation.");
 ABSL_FLAG(std::string, dictionary, "",
           "A comma-separated list of dictionary .ltsv(.xz) file globs. "
-          "These dictionaries will be pruned to exclude prons that do not "
-          "appear in the training data for surfaces that do appear in the "
-          "training data with a different non-* pron.");
-ABSL_FLAG(std::string, training_data, "", "training data ltsv file(s)");
-ABSL_FLAG(std::string, test_data, "", "test data ltsv file(s)");
+          "When training from scratch, these dictionaries are pruned to "
+          "exclude prons that do not appear in the training data for surfaces "
+          "that do appear with a different non-* pron. When --initial_model "
+          "is set, these entries are merged into the base model's lexicon.");
+ABSL_FLAG(std::string, training_data, "",
+          "Training files (.ltsv or .mcorpus).");
+ABSL_FLAG(std::string, test_data, "",
+          "Validation files for checkpoint selection (.ltsv or .mcorpus).");
 ABSL_FLAG(std::string, accent_only_training_data, "",
-          "training data ltsv file(s) - only for the pitch accent model");
+          "Training files used only for pitch accents. With --initial_model "
+          "and --train_best_path=false, no common corpora are required.");
 ABSL_FLAG(std::string, accent_only_test_data, "",
-          "test data ltsv file(s) - only for the pitch accent model");
+          "Validation files used only for pitch accent checkpoint selection.");
 ABSL_FLAG(std::string, model_prefix, "", "model_prefix model file");
 
 ABSL_FLAG(mecari::PronType, pron_type, mecari::PronType::kProns,
@@ -164,9 +177,24 @@ namespace {
 
 void Run() {
   TrainerSpec trainer_spec;
-  trainer_spec.add_dictionary_data(absl::GetFlag(FLAGS_dictionary));
-  trainer_spec.add_training_data(absl::GetFlag(FLAGS_training_data));
-  trainer_spec.add_test_data(absl::GetFlag(FLAGS_test_data));
+  const std::string initial_model = absl::GetFlag(FLAGS_initial_model);
+  if (!initial_model.empty()) {
+    trainer_spec.set_initial_model(initial_model);
+    trainer_spec.set_allow_uptraining_alignment_failures(
+        absl::GetFlag(FLAGS_allow_uptraining_alignment_failures));
+  }
+  if (const std::string dictionary = absl::GetFlag(FLAGS_dictionary);
+      !dictionary.empty()) {
+    trainer_spec.add_dictionary_data(dictionary);
+  }
+  if (const std::string training_data = absl::GetFlag(FLAGS_training_data);
+      !training_data.empty()) {
+    trainer_spec.add_training_data(training_data);
+  }
+  if (const std::string test_data = absl::GetFlag(FLAGS_test_data);
+      !test_data.empty()) {
+    trainer_spec.add_test_data(test_data);
+  }
   trainer_spec.set_model_prefix(absl::GetFlag(FLAGS_model_prefix));
 
   JapaneseTrainerSpec japanese_trainer_spec;
@@ -211,9 +239,11 @@ void Run() {
   path_trainer_spec.set_best_tolerant_epochs(
       absl::GetFlag(FLAGS_best_tolerant_epochs));
   path_trainer_spec.set_lookup_cache_size(path_lookup_cache_size);
-  CHECK_OK(filesystem::GetTextProto(
-      absl::GetFlag(FLAGS_ja_feature_extractor_config_path),
-      path_trainer_spec.mutable_japanese_feature_extractor_config()));
+  if (initial_model.empty()) {
+    CHECK_OK(filesystem::GetTextProto(
+        absl::GetFlag(FLAGS_ja_feature_extractor_config_path),
+        path_trainer_spec.mutable_japanese_feature_extractor_config()));
+  }
 
   const int accent_lookup_cache_size =
       absl::GetFlag(FLAGS_ja_accent_lookup_cache_size);
@@ -248,7 +278,7 @@ void Run() {
 
   CHECK(trainer_spec.mutable_language_spec()->PackFrom(japanese_trainer_spec));
 
-  CHECK_OK(Trainer::RunTrainPipeline(
+  QCHECK_OK(Trainer::RunTrainPipeline(
       trainer_spec, absl::GetFlag(FLAGS_lattice_builder_threads)));
 }
 

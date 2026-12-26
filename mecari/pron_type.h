@@ -87,6 +87,17 @@ inline JapaneseOutputType PronTypeToJapaneseOutputType(PronType pron_type) {
   }
 }
 
+inline PronType JapaneseOutputTypeToPronType(JapaneseOutputType output_type) {
+  switch (output_type) {
+    case JapaneseOutputType::HIRAGANA_PRONUNCIATION:
+      return PronType::kProns;
+    case JapaneseOutputType::HIRAGANA_READING:
+      return PronType::kReadings;
+    case JapaneseOutputType::HIRAGANA_FOR_TENJI:
+      return PronType::kTenji;
+  }
+}
+
 }  // namespace mecari
 
 #endif  // MECARI_PRON_TYPE_H_

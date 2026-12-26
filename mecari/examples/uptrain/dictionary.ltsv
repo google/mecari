@@ -1,0 +1,11 @@
+surface:SIMD	pron:しむど_1	reading:しむど_1	summary:Single Instruction, Multiple Data
+surface:Wasm	pron:わずむ_1	reading:わずむ_1	summary:WebAssembly
+surface:LoRA	pron:ろーら_1	reading:ろうら_1	summary:Low-Rank Adaptation
+surface:REPL	pron:れぷる_1	reading:れぷる_1	summary:Read-Eval-Print Loop
+surface:TOML	pron:とむる_1	reading:とむる_1	summary:Tom's Obvious Minimal Language
+surface:YAML	pron:やむる_1	reading:やむる_1	summary:YAML Ain't Markup Language
+surface:OOM	pron:おーおーえむ_5	reading:おうおうえむ_5	summary:Out of Memory
+surface:char	pron:きゃら_1	reading:きゃら_1	summary:C/C++ character type
+surface:enum	pron:いーなむ_1	reading:いいなむ_1	summary:enumeration type
+surface:stdin	pron:えすてぃーでぃーいん_6	reading:えすてぃーでぃーいん_6	summary:standard input
+surface:焼鈍	pron:やきなまし_0	reading:やきなまし_0	summary:simulated annealing (焼きなまし)

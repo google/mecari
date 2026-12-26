@@ -28,13 +28,16 @@
 namespace mecari {
 
 // Converts a list of nodes to a sentence that would produce the same output.
-// The nodes must be from the same lattice.
+// The nodes must be from the same lattice. If requested, record the output
+// indices of annotation-inserted tokens, excluding unlabeled context. Node
+// indices alone are insufficient because adjacent literals and pauses merge.
 template <typename NodeT>
-absl::Status PopulateAnalyzerResult(const Text& text,
-                                    const std::vector<NodeT*>& nodes,
-                                    AnnotatedSentence* sentence,
-                                    bool use_oracle_accent = false) {
+absl::Status PopulateAnalyzerResult(
+    const Text& text, const std::vector<NodeT*>& nodes,
+    AnnotatedSentence* sentence, bool use_oracle_accent = false,
+    std::vector<int>* inserted_tokens = nullptr) {
   sentence->Clear();
+  if (inserted_tokens != nullptr) inserted_tokens->clear();
   const NodeT* prev_node = nullptr;
   Token* token = nullptr;
   for (const auto* node : nodes) {
@@ -112,6 +115,13 @@ absl::Status PopulateAnalyzerResult(const Text& text,
       token->clear_pron_parts();
       token->add_pron_parts()->set_pron("sil");
       token->set_token_type(Token::COMPOUND);
+    }
+    if (inserted_tokens != nullptr &&
+        node->has_attribute(NodeT::ANNOTATION_INSERTED)) {
+      const int token_index = sentence->tokens_size() - 1;
+      if (inserted_tokens->empty() || inserted_tokens->back() != token_index) {
+        inserted_tokens->push_back(token_index);
+      }
     }
     prev_node = node;
   }

@@ -494,6 +494,12 @@ class Trainer {
     pruned_sentences_.assign(begin, end);
   }
 
+  void SetEvaluationCorpora(const TrainingCorpus* train_corpus,
+                            const TrainingCorpus* test_corpus) {
+    eval_train_corpus_ = train_corpus;
+    eval_test_corpus_ = test_corpus;
+  }
+
  private:
   absl::Status ProcessCorpusForEvaluation(
       absl::Span<const std::unique_ptr<subako_nlp::InstanceInterface>>
@@ -510,6 +516,7 @@ class Trainer {
   absl::Status AddPitchAccentExamplesFromCommonCorpora(
       bool is_test, const TrainerSpec& trainer_spec);
   absl::Status AddPitchAccentOnlyExamples(bool is_test);
+  absl::Status AddPitchAccentCorpus(bool is_test, const TrainingCorpus& corpus);
 
   void RepopulateFeatureVectors();
 
@@ -521,6 +528,11 @@ class Trainer {
   // Pitch-accent only corpora.
   const TrainingCorpus* accent_only_training_data_ = nullptr;
   const TrainingCorpus* accent_only_test_data_ = nullptr;
+
+  // Optional in-memory corpora for post-path-training evaluation (used when
+  // inputs were re-segmented in memory during uptraining).
+  const TrainingCorpus* eval_train_corpus_ = nullptr;
+  const TrainingCorpus* eval_test_corpus_ = nullptr;
 
   std::vector<AnnotatedSentence> pruned_sentences_;
 

@@ -68,23 +68,29 @@ template <typename NodeT>
 bool Match(const Token& token, int token_part_index, int token_pron_begin,
            const NodeT& node, const MoraAlignment& mora_alignment,
            std::vector<JapaneseAccentLabel>* results) {
-  const auto token_part = [&]() { return token.pron_parts(token_part_index); };
-  const auto token_part_accent = [&]() { return token_part().accent(); };
-  const auto token_part_pron_size = [&]() {
-    return token_part().pron().size();
+  const auto token_part = [&]() -> const Token::PronPart& {
+    return token.pron_parts(token_part_index);
   };
   int cur_token_part_accent_type =
-      token_part_accent().type() -
+      token_part().accent().type() -
       LengthInMora(
           absl::string_view(token_part().pron()).substr(0, token_pron_begin));
 
   std::size_t subnode_index = 0;
   std::size_t subnode_pron_pos = 0;
   std::size_t subnode_mora_pos = 0;
+  bool subnode_has_accent = false;
   for (const auto& alignment_pair : mora_alignment) {
     const bool part_has_accent = token_part().has_accent();
+    if (subnode_pron_pos == 0) {
+      subnode_has_accent = part_has_accent;
+    } else if (subnode_has_accent != part_has_accent) {
+      // A subnode has only one pitch label. Mixing coverage would either
+      // erase a label or extend it to an unlabeled span.
+      return false;
+    }
     if (token_pron_begin == 0 && part_has_accent &&
-        token_part_accent().begin_group()) {
+        token_part().accent().begin_group()) {
       // Subnode crosses accent phrase start. Abort.
       if (subnode_pron_pos != 0) {
         return false;
@@ -95,7 +101,9 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
     // Advance token moras.
     bool accent_matched = false;
     bool prev_accent_matched = false;
-    for (const auto& mora : alignment_pair.first) {
+    const auto& input_moras = alignment_pair.first;
+    for (std::size_t i = 0; i < input_moras.size(); ++i) {
+      const auto& mora = input_moras[i];
       --cur_token_part_accent_type;
       if (accent_matched && prev_accent_matched && mora == "ー") {
         // Transferring elongated accent
@@ -111,16 +119,24 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
         prev_accent_matched = accent_matched;
       }
       token_pron_begin += mora.size();
-      if (token_pron_begin >= token_part_pron_size()) {
-        token_pron_begin -= token_part_pron_size();
+      while (token_pron_begin >= token_part().pron().size()) {
+        token_pron_begin -= token_part().pron().size();
         ++token_part_index;
         if (token_part_index == token.pron_parts_size()) {
           cur_token_part_accent_type = 0;
-        } else {
-          cur_token_part_accent_type =
-              token_part_accent().type() -
-              (mora.size() == token_pron_begin ? 1 : 0);
+          break;
         }
+        // A part boundary can fall inside one mora (き + ゃ) or between
+        // contracted moras (ぐ + あ → ぐぁ). Neither is an output boundary.
+        // An exact end-of-pair boundary is checked at the next pair instead.
+        const bool inside_pair =
+            token_pron_begin != 0 || i + 1 < input_moras.size();
+        if (inside_pair && (token_part().has_accent() != subnode_has_accent ||
+                            token_part().accent().begin_group())) {
+          return false;
+        }
+        cur_token_part_accent_type = token_part().accent().type() -
+                                     (mora.size() == token_pron_begin ? 1 : 0);
       }
     }
 
@@ -164,7 +180,8 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
 // The Node's pron must be a fuzzy prefix of the token's pron from a given
 // position.
 //
-// The match only succeeds if all `phrase_starts` match subnode boundaries.
+// Phrase starts and transitions between pitch-labeled and unlabeled moras
+// must coincide with subnode boundaries.
 // Accents are propagated correctly by converting the mora index on the token's
 // pron to the subnode mora index using mora alignments derived from the fuzzy
 // match alignments.

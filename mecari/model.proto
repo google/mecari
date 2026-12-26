@@ -35,6 +35,13 @@ message TrainerSpec {
 
   // Output model file prefix
   string model_prefix = 5;
+
+  // Optional path to an existing trained linear model to uptrain from.
+  string initial_model = 6;
+
+  // When uptraining, warn and keep aligned fragments instead of rejecting
+  // the corpus if a pronunciation or pitch annotation cannot be aligned.
+  bool allow_uptraining_alignment_failures = 7;
 }
 
 message ModelMetadata {
