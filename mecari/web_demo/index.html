@@ -83,7 +83,38 @@
             <button type="button" id="clear-input-btn" class="mecari-clear-btn" aria-label="Clear input text">Clear</button>
           </div>
           <textarea id="input-form-text" name="input" rows="2" autofocus
+                    data-mcorpus-placeholder="Enter text with mcorpus constraints, e.g. 音声[合成]{ごーせー}"
                     placeholder="日本語のテキストを入力してください…">３月１日は日曜日で祝日晴れの日でした</textarea>
+          <div class="mecari-constraints-bar">
+            <label class="mecari-constraints-toggle"
+                   title="Enable mcorpus pronunciation and pitch-accent constraints">
+              <input type="checkbox" id="mcorpus-input-checkbox" name="format" value="mcorpus">
+              <span>Constraints</span>
+            </label>
+            <div id="mcorpus-helper-bar" class="mecari-constraints-extras mecari-hidden">
+              <span class="mecari-constraints-divider" aria-hidden="true"></span>
+              <span class="mecari-constraints-extras__label">Examples:</span>
+              <div class="mecari-constraints-extras__examples">
+                <button type="button" class="mecari-example-chip"
+                        data-mcorpus-example="大阪の[日本橋]{にっぽんばし}に行く"
+                        title="大阪の[日本橋]{にっぽんばし}に行く">Pronunciation override</button>
+                <button type="button" class="mecari-example-chip"
+                        data-mcorpus-example="どこ{どこ}へ{え}行きます{いきます}か{か}?{sil}"
+                        title="どこ{どこ}へ{え}行きます{いきます}か{か}?{sil}">Full annotation</button>
+                <button type="button" class="mecari-example-chip"
+                        data-mcorpus-example="私は[日本](^にっぽ!ん)に行きます"
+                        data-requires-pitch="1"
+                        title="私は[日本](^にっぽ!ん)に行きます">Pronunciation + pitch override</button>
+                <button type="button" class="mecari-example-chip"
+                        data-mcorpus-example="どこ(^ど!こ)へ(え)行きます(^いきま!す)か(か)?{sil}"
+                        data-requires-pitch="1"
+                        title="どこ(^ど!こ)へ(え)行きます(^いきま!す)か(か)?{sil}">Full annotation with pitch</button>
+              </div>
+              <a class="mecari-constraints-extras__docs"
+                 href="https://github.com/google/mecari/blob/main/mecari/mcorpus/README.md"
+                 target="_blank" rel="noopener noreferrer">format ↗</a>
+            </div>
+          </div>
         </div>
 
         <div class="mecari-composer__footer">
@@ -204,7 +235,7 @@
               </svg>
               <span class="mecari-internals-toggle__text">
                 <span class="mecari-internals-toggle__title">Analysis Internals</span>
-                <span id="internals-summary" class="mecari-internals-toggle__summary">Input normalization &amp; Viterbi lattices</span>
+                <span id="internals-summary" class="mecari-internals-toggle__summary"></span>
               </span>
             </span>
             <span class="mecari-internals-toggle__cta">
@@ -225,6 +256,41 @@
               <span class="mecari-card__subtitle">Characters rewritten before lattice construction</span>
             </div>
             <div id="normalization-output" class="mecari-norm-body"></div>
+          </section>
+
+          <section id="mcorpus-output-section" class="mecari-card mecari-hidden" aria-label="Annotated">
+            <div class="mecari-card__header">
+              <h2 class="mecari-card__title">Annotated</h2>
+              <a class="mecari-card__link"
+                 href="https://github.com/google/mecari/blob/main/mecari/mcorpus/README.md"
+                 target="_blank" rel="noopener noreferrer">mcorpus format ↗</a>
+            </div>
+            <div class="mecari-mcorpus-output-body">
+              <div id="mcorpus-with-accent-row" class="mecari-mcorpus-row mecari-hidden">
+                <div class="mecari-mcorpus-row__header">
+                  <span class="mecari-mcorpus-row__label">mcorpus (with pitch accent)</span>
+                  <button type="button" id="copy-mcorpus-accent-btn" class="mecari-copy-btn mecari-copy-btn--compact"
+                          aria-label="Copy mcorpus with pitch accent">Copy</button>
+                </div>
+                <pre id="mcorpus-with-accent-output" class="mecari-mcorpus-pre" lang="ja"></pre>
+              </div>
+              <div id="mcorpus-without-accent-row" class="mecari-mcorpus-row mecari-hidden">
+                <div class="mecari-mcorpus-row__header">
+                  <span id="mcorpus-without-accent-label" class="mecari-mcorpus-row__label">mcorpus (without pitch accent)</span>
+                  <button type="button" id="copy-mcorpus-no-accent-btn" class="mecari-copy-btn mecari-copy-btn--compact"
+                          aria-label="Copy mcorpus without pitch accent">Copy</button>
+                </div>
+                <pre id="mcorpus-without-accent-output" class="mecari-mcorpus-pre" lang="ja"></pre>
+              </div>
+              <div id="sentence-text-row" class="mecari-mcorpus-row mecari-hidden">
+                <div class="mecari-mcorpus-row__header">
+                  <span class="mecari-mcorpus-row__label">Plain sentence text</span>
+                  <button type="button" id="copy-sentence-text-btn" class="mecari-copy-btn mecari-copy-btn--compact"
+                          aria-label="Copy plain sentence text">Copy</button>
+                </div>
+                <pre id="sentence-text-output" class="mecari-mcorpus-pre" lang="ja"></pre>
+              </div>
+            </div>
           </section>
         </div>
 

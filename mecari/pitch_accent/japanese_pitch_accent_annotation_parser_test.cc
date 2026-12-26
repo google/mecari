@@ -263,6 +263,44 @@ TEST(ParsePronWithInlineAccentsTest, Invalid_HasMultipleDownPitchPositions) {
               Not(IsOk()));
 }
 
+TEST(ParsePronWithInlineAccentsTest, MultiplePartsWithSpellingOnLaterPart) {
+  Token token;
+  ABSL_ASSERT_OK(
+      ParsePronWithInlineAccents("^あ^い/胃", token.mutable_pron_parts()));
+  EXPECT_THAT(token, EqualsProto(R"pb(
+                pron_parts {
+                  pron: "あ"
+                  accent { begin_group: true }
+                }
+                pron_parts {
+                  pron: "い"
+                  accent { begin_group: true }
+                  spelling: "胃"
+                }
+              )pb"));
+}
+
+TEST(ParsePronWithInlineAccentsTest, ManyMarkersDoNotOverflowStack) {
+  {
+    Token token;
+    const std::string repeated_markers(10000, '^');
+    EXPECT_THAT(ParsePronWithInlineAccents(repeated_markers,
+                                           token.mutable_pron_parts()),
+                Not(IsOk()));
+  }
+  {
+    Token token;
+    std::string many_parts;
+    many_parts.reserve(5000 * 4);
+    for (int i = 0; i < 5000; ++i) {
+      many_parts.append("^あ");
+    }
+    ABSL_ASSERT_OK(
+        ParsePronWithInlineAccents(many_parts, token.mutable_pron_parts()));
+    EXPECT_EQ(token.pron_parts_size(), 5000);
+  }
+}
+
 TEST(PopulateFlatAccentsInPronPartsTest, BasicTest) {
   Token token = ParseTextProtoOrDie(
       R"pb(pron_parts {

@@ -46,8 +46,8 @@ namespace {
 
 class LoadCstTokenVisitor {
  public:
-  explicit LoadCstTokenVisitor(AnnotatedSentence* sentence)
-      : sentence_(sentence) {}
+  LoadCstTokenVisitor(AnnotatedSentence* sentence, bool preserve_whitespace)
+      : sentence_(sentence), preserve_whitespace_(preserve_whitespace) {}
 
   absl::Status operator()(const mcorpus::Cst::TokenUnannotated& t) {
     if (t.text.empty())
@@ -104,6 +104,11 @@ class LoadCstTokenVisitor {
 
   template <typename T>
   Token* AddToken(const T& t) {
+    if (preserve_whitespace_) {
+      Token* token = sentence_->add_tokens();
+      token->set_surface(t.text);
+      return token;
+    }
     Token* token;
     if (prev_ != nullptr && prev_->surface().empty() &&
         prev_->token_type() == Token::LITERAL) {
@@ -129,6 +134,7 @@ class LoadCstTokenVisitor {
   }
 
   AnnotatedSentence* sentence_ = nullptr;
+  bool preserve_whitespace_;
   Token* prev_ = nullptr;
 };  // namespace
 
@@ -157,7 +163,7 @@ bool IsUnannotated(const Token& token) {
 
 absl::Status ParseMcorpusSentence(const mcorpus::Cst::Line& line,
                                   AnnotatedSentence* sentence) {
-  LoadCstTokenVisitor visitor(sentence);
+  LoadCstTokenVisitor visitor(sentence, /*preserve_whitespace=*/false);
   for (const auto& cst_token : line.tokens)
     ABSL_RETURN_IF_ERROR(std::visit(visitor, cst_token));
   return absl::OkStatus();
@@ -169,6 +175,24 @@ absl::Status ParseMcorpusSentence(absl::string_view contents,
                                   AnnotatedSentence* sentence) {
   ABSL_ASSIGN_OR_RETURN(const auto line, mcorpus::ParseLineToCst(contents));
   return ParseMcorpusSentence(line, sentence);
+}
+
+absl::StatusOr<AnnotatedSentence> ParseMcorpusSentenceWithRawSurfaces(
+    absl::string_view contents) {
+  // Parse comments and constraints within each line, but keep line breaks as
+  // literal input for the caller's whole-text normalization.
+  ABSL_ASSIGN_OR_RETURN(const auto corpus, mcorpus::ParseCorpusToCst(contents));
+  AnnotatedSentence sentence;
+  LoadCstTokenVisitor visitor(&sentence, /*preserve_whitespace=*/true);
+  for (size_t i = 0; i < corpus.lines.size(); ++i) {
+    for (const auto& token : corpus.lines[i].tokens) {
+      ABSL_RETURN_IF_ERROR(std::visit(visitor, token));
+    }
+    if (i + 1 < corpus.lines.size() || absl::EndsWith(contents, "\n")) {
+      ABSL_RETURN_IF_ERROR(visitor(mcorpus::Cst::TokenUnannotated{"\n"}));
+    }
+  }
+  return sentence;
 }
 
 absl::Status ParseMcorpus(absl::string_view contents, bool add_line_summary,

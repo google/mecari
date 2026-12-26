@@ -151,12 +151,16 @@ struct WebDemoExtractedTokens {
 };
 
 struct WebDemoAnalysisResult {
+  std::string source_text;
   std::string normalized_text;
   icu::Edits normalization_edits;
   bool has_normalization_changes = false;
   bool has_pitch_accent = false;
   std::vector<WebDemoToken> tokens;
   std::string trailing_whitespace;
+  std::string sentence_text;
+  std::string mcorpus_with_accent;
+  std::string mcorpus_without_accent;
   std::string lattice_json;
   std::string accent_lattice_json;
 };
@@ -230,11 +234,12 @@ class MecariWebDemoEngine {
   bool HasModel(absl::string_view model_id) const;
   bool HasPronAligner() const { return pron_aligner_ != nullptr; }
 
-  // Normalizes `raw_input`, analyzes it with `model_id`, and returns tokens,
-  // normalization `icu::Edits`, Mecari lattice JSON, and (when supported by the
-  // model) pitch-accent trellis JSON.
-  absl::StatusOr<WebDemoAnalysisResult> Analyze(
-      absl::string_view model_id, absl::string_view raw_input) const;
+  // Parses optional mcorpus constraints, then normalizes and analyzes the
+  // entire text. Token offsets and edits refer to the markup-free source_text
+  // and normalized_text.
+  absl::StatusOr<WebDemoAnalysisResult> Analyze(absl::string_view model_id,
+                                                absl::string_view raw_input,
+                                                bool is_mcorpus = false) const;
 
   // Aligns `surface` and `pronunciation` and detects trivial kana spans using
   // the loaded `PronAlignerData`.

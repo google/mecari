@@ -1035,6 +1035,63 @@ TEST(MecariWebDemoEngineTest, LoadsCachedModelFromUnalignedBufferAndAnalyzes) {
   EXPECT_EQ(res.tokens[0].surface, "東京");
   ASSERT_EQ(res.tokens[0].pron_parts.size(), 1u);
   EXPECT_EQ(res.tokens[0].pron_parts[0].pronunciation, "とーきょー");
+  EXPECT_EQ(res.source_text, "東京");
+  EXPECT_EQ(res.sentence_text, "東京");
+  EXPECT_THAT(res.mcorpus_with_accent, IsEmpty());
+  EXPECT_EQ(res.mcorpus_without_accent, "東京{とーきょー}");
+
+  // mcorpus input on a pron-only model enforces pronunciation constraints
+  // without emitting pitch-accent output.
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const WebDemoAnalysisResult mcorpus_res,
+      engine.Analyze("cached", "東京(^み!やこ)", /*is_mcorpus=*/true));
+  ASSERT_EQ(mcorpus_res.tokens.size(), 1u);
+  EXPECT_EQ(mcorpus_res.tokens[0].surface, "東京");
+  ASSERT_EQ(mcorpus_res.tokens[0].pron_parts.size(), 1u);
+  EXPECT_EQ(mcorpus_res.tokens[0].pron_parts[0].pronunciation, "みやこ");
+  EXPECT_FALSE(mcorpus_res.tokens[0].pron_parts[0].has_accent);
+  EXPECT_FALSE(mcorpus_res.has_pitch_accent);
+  EXPECT_EQ(mcorpus_res.source_text, "東京");
+  EXPECT_EQ(mcorpus_res.sentence_text, "東京");
+  EXPECT_THAT(mcorpus_res.mcorpus_with_accent, IsEmpty());
+  EXPECT_EQ(mcorpus_res.mcorpus_without_accent, "東京{みやこ}");
+
+  // Invalid mcorpus syntax and empty-surface tokens return InvalidArgument.
+  EXPECT_THAT(engine.Analyze("cached", "東京(unclosed", /*is_mcorpus=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(engine.Analyze("cached", "[]{sil}", /*is_mcorpus=*/true),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  // Comment-only mcorpus produces an empty result cleanly.
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const WebDemoAnalysisResult comment_only_res,
+      engine.Analyze("cached", "# just a comment", /*is_mcorpus=*/true));
+  EXPECT_THAT(comment_only_res.tokens, IsEmpty());
+  EXPECT_THAT(comment_only_res.sentence_text, IsEmpty());
+
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const auto multi,
+      engine.Analyze("cached", " ㍻{へいせい} \n  東京{みやこ}",
+                     /*is_mcorpus=*/true));
+  EXPECT_EQ(multi.source_text, " ㍻ \n  東京");
+  ABSL_ASSERT_OK_AND_ASSIGN(const auto plain,
+                            engine.Analyze("cached", " ㍻ \n  東京"));
+  EXPECT_EQ(multi.normalized_text, plain.normalized_text);
+  EXPECT_EQ(multi.sentence_text, plain.sentence_text);
+  EXPECT_EQ(multi.normalized_text, "平成\n東京");
+  EXPECT_EQ(multi.mcorpus_without_accent, "平成{へいせい} 東京{みやこ}");
+  EXPECT_THAT(multi.mcorpus_with_accent, IsEmpty());
+  EXPECT_THAT(multi.accent_lattice_json, IsEmpty());
+  EXPECT_THAT(multi.lattice_json, Not(IsEmpty()));
+  ASSERT_EQ(multi.tokens.size(), 2u);
+  EXPECT_EQ(multi.tokens[1].leading_whitespace, " \n  ");
+  EXPECT_EQ(multi.tokens[1].surface, "東京");
+  EXPECT_EQ(multi.tokens[1].orig_byte_begin, 8u);
+  EXPECT_EQ(multi.tokens[1].norm_byte_begin, 7u);
+  UErrorCode error = U_ZERO_ERROR;
+  auto edits = multi.normalization_edits.getFineIterator();
+  EXPECT_EQ(edits.sourceIndexFromDestinationIndex(7, error), 8);
+  EXPECT_EQ(error, U_ZERO_ERROR);
 
   // Streaming uncompressed bytes into AlignedByteBuffer and loading zero-copy.
   AlignedByteBuffer model_buf;

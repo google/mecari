@@ -80,12 +80,16 @@ declare interface WasmToken extends EmbindHandle {
 }
 
 declare interface WasmAnalysisResult extends EmbindHandle {
+  readonly sourceText: string;
   readonly normalizedText: string;
   readonly normalizationEdits: WasmIcuEdits;
   readonly hasNormalizationChanges: boolean;
   readonly hasPitchAccent: boolean;
   readonly tokens: WasmVector<WasmToken>;
   readonly trailingWhitespace: string;
+  readonly sentenceText: string;
+  readonly mcorpusWithAccent: string;
+  readonly mcorpusWithoutAccent: string;
   readonly latticeJson: string;
   readonly accentLatticeJson: string;
 }
@@ -134,7 +138,11 @@ declare interface WasmMecariEngine extends EmbindHandle {
   loadPronAlignerFromBuffer(buffer: WasmAlignedByteBuffer): WasmStatus;
   hasModel(modelId: string): boolean;
   hasPronAligner(): boolean;
-  analyze(modelId: string, rawInput: string): WasmStatusOr<WasmAnalysisResult>;
+  analyze(
+    modelId: string,
+    rawInput: string,
+    isMcorpus: boolean,
+  ): WasmStatusOr<WasmAnalysisResult>;
   alignPronunciation(
     surface: string,
     pronunciation: string,
@@ -176,6 +184,7 @@ interface ModelSpec {
   readonly filename: string;
   readonly label: string;
   readonly description: string;
+  readonly hasPitchAccent: boolean;
 }
 
 const MODELS: readonly ModelSpec[] = [
@@ -184,18 +193,21 @@ const MODELS: readonly ModelSpec[] = [
     filename: 'mecari_readings.bin',
     label: 'Readings',
     description: 'Readings, e.g. 東京 → とうきょう',
+    hasPitchAccent: false,
   },
   {
     id: 'mecari_readings_pitch',
     filename: 'mecari_readings_pitch.bin',
     label: 'Readings + Pitch',
     description: 'Readings with pitch accent, e.g. 東京都 → とうきょ↓うと',
+    hasPitchAccent: true,
   },
   {
     id: 'mecari_prons',
     filename: 'mecari_prons.bin',
     label: 'Pronunciations',
     description: 'Pronunciations, e.g. 東京 → とーきょー',
+    hasPitchAccent: false,
   },
   {
     id: 'mecari_prons_pitch',
@@ -203,12 +215,14 @@ const MODELS: readonly ModelSpec[] = [
     label: 'Pronunciations + Pitch',
     description:
       'Pronunciations with pitch accent, e.g. 東京都 → とーきょ↓ーと',
+    hasPitchAccent: true,
   },
   {
     id: 'mecari_tenji',
     filename: 'mecari_tenji.bin',
     label: 'Tenji',
     description: 'Kana for Japanese Braille (点字) conversion',
+    hasPitchAccent: false,
   },
 ];
 
@@ -295,7 +309,11 @@ async function openModelCache(): Promise<Cache | null> {
   }
 }
 
-function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
+function isCachedResponseFresh(
+  cached: Response,
+  headResp: Response,
+  allowContentLengthMatch = false,
+): boolean {
   const cachedEtag = cached.headers.get('ETag');
   const liveEtag = headResp.headers.get('ETag');
   if (cachedEtag !== null && liveEtag !== null) {
@@ -311,7 +329,30 @@ function isCachedResponseFresh(cached: Response, headResp: Response): boolean {
       (cachedLen === null || liveLen === null || cachedLen === liveLen)
     );
   }
+  if (
+    allowContentLengthMatch &&
+    cachedEtag === null &&
+    liveEtag === null &&
+    cachedLastMod === null &&
+    liveLastMod === null
+  ) {
+    const cachedLen = cached.headers.get('Content-Length');
+    const liveLen = headResp.headers.get('Content-Length');
+    return cachedLen !== null && liveLen !== null && cachedLen === liveLen;
+  }
   return false;
+}
+
+async function deleteCachedAsset(filename: string): Promise<void> {
+  const cache = await openModelCache();
+  if (cache === null) {
+    return;
+  }
+  try {
+    await cache.delete(resolveModelAssetUrl(filename));
+  } catch {
+    // Ignore CacheStorage deletion errors.
+  }
 }
 
 interface OpenedAssetResponse {
@@ -345,7 +386,11 @@ function createAbortError(): Error {
 }
 
 function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
+  return (
+    (err instanceof Error ||
+      (typeof DOMException !== 'undefined' && err instanceof DOMException)) &&
+    err.name === 'AbortError'
+  );
 }
 
 async function fetchWithTimeout(
@@ -448,6 +493,8 @@ async function probeHeadResponse(
   return resp;
 }
 
+let onLiveAssetNetworkSuccess: (() => void) | null = null;
+
 async function openAssetResponse(
   filename: string,
   signal?: AbortSignal,
@@ -456,6 +503,7 @@ async function openAssetResponse(
     throw createAbortError();
   }
   const url = resolveModelAssetUrl(filename);
+  const allowContentLengthMatch = filename !== MODELS_VERSION_FILENAME;
   const cache = await openModelCache();
   if (signal?.aborted) {
     throw createAbortError();
@@ -482,7 +530,7 @@ async function openAssetResponse(
     }
     const recentHead = consumeRecentHeadResponse(url);
     if (recentHead !== null) {
-      if (isCachedResponseFresh(cached, recentHead)) {
+      if (isCachedResponseFresh(cached, recentHead, allowContentLengthMatch)) {
         return {
           response: cached,
           fromCache: true,
@@ -499,7 +547,9 @@ async function openAssetResponse(
       try {
         const headResp = await probeHeadResponse(url, false, signal);
         if (headResp.ok) {
-          if (isCachedResponseFresh(cached, headResp)) {
+          if (
+            isCachedResponseFresh(cached, headResp, allowContentLengthMatch)
+          ) {
             return {
               response: cached,
               fromCache: true,
@@ -583,8 +633,9 @@ async function openAssetResponse(
     );
   }
   modelNetworkFallbackUntilMs = 0;
+  onLiveAssetNetworkSuccess?.();
   const cacheDone =
-    cache !== null
+    cache !== null && !response.redirected
       ? cache.put(url, response.clone()).catch((err: unknown) => {
           if (!signal?.aborted && !isAbortError(err)) {
             console.warn(`Failed to cache model asset "${filename}":`, err);
@@ -884,12 +935,17 @@ interface NormalizationEditSpan {
 }
 
 interface CachedInternalsData {
-  readonly rawInput: string;
+  readonly modelId: string;
+  readonly isMcorpus: boolean;
+  readonly sourceText: string;
   readonly normalizedText: string;
   readonly hasNormalizationChanges: boolean;
   readonly editSpans: readonly NormalizationEditSpan[];
   readonly changeCount: number;
   readonly hasPitchAccent: boolean;
+  readonly sentenceText: string;
+  readonly mcorpusWithAccent: string;
+  readonly mcorpusWithoutAccent: string;
   readonly latticeJson: string;
   readonly accentLatticeJson: string;
 }
@@ -1078,6 +1134,7 @@ function readRubyRenderConfig(
 
 function populateFormFromUrl(
   form: HTMLFormElement,
+  mcorpusCheckbox: HTMLInputElement,
   showSemioticsCheckbox: HTMLInputElement,
   fineAlignCheckbox: HTMLInputElement,
   showPitchCheckbox: HTMLInputElement,
@@ -1113,6 +1170,8 @@ function populateFormFromUrl(
       element.value = val;
     }
   }
+
+  mcorpusCheckbox.checked = params.get('format') === 'mcorpus';
 
   const hideSemioticsParam = params.get('ruby_hide_semiotics');
   const legacySemioticsParam = params.get('ruby_semiotics');
@@ -1406,13 +1465,28 @@ async function copyRubyToClipboard(rubyEl: MecariRuby): Promise<void> {
   throw new Error('Clipboard API is unavailable in this browser context.');
 }
 
-document.addEventListener('DOMContentLoaded', async () => {
-  registerServiceWorker();
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  throw new Error('Clipboard API is unavailable in this browser context.');
+}
 
+document.addEventListener('DOMContentLoaded', async () => {
   const form = document.getElementById('input-form') as HTMLFormElement;
   const inputTextArea = document.getElementById(
     'input-form-text',
   ) as HTMLTextAreaElement;
+  const mcorpusCheckbox = document.getElementById(
+    'mcorpus-input-checkbox',
+  ) as HTMLInputElement;
+  const mcorpusHelperBar = document.getElementById(
+    'mcorpus-helper-bar',
+  ) as HTMLElement;
   const clearInputBtn = document.getElementById(
     'clear-input-btn',
   ) as HTMLButtonElement;
@@ -1498,6 +1572,39 @@ document.addEventListener('DOMContentLoaded', async () => {
   const normalizationOutput = document.getElementById(
     'normalization-output',
   ) as HTMLElement;
+  const mcorpusOutputSection = document.getElementById(
+    'mcorpus-output-section',
+  ) as HTMLElement;
+  const mcorpusWithAccentRow = document.getElementById(
+    'mcorpus-with-accent-row',
+  ) as HTMLElement;
+  const mcorpusWithAccentOutput = document.getElementById(
+    'mcorpus-with-accent-output',
+  ) as HTMLElement;
+  const copyMcorpusAccentBtn = document.getElementById(
+    'copy-mcorpus-accent-btn',
+  ) as HTMLButtonElement;
+  const mcorpusWithoutAccentRow = document.getElementById(
+    'mcorpus-without-accent-row',
+  ) as HTMLElement;
+  const mcorpusWithoutAccentLabel = document.getElementById(
+    'mcorpus-without-accent-label',
+  ) as HTMLElement;
+  const mcorpusWithoutAccentOutput = document.getElementById(
+    'mcorpus-without-accent-output',
+  ) as HTMLElement;
+  const copyMcorpusNoAccentBtn = document.getElementById(
+    'copy-mcorpus-no-accent-btn',
+  ) as HTMLButtonElement;
+  const sentenceTextRow = document.getElementById(
+    'sentence-text-row',
+  ) as HTMLElement;
+  const sentenceTextOutput = document.getElementById(
+    'sentence-text-output',
+  ) as HTMLElement;
+  const copySentenceTextBtn = document.getElementById(
+    'copy-sentence-text-btn',
+  ) as HTMLButtonElement;
   const latticeSection = document.getElementById(
     'lattice-section',
   ) as HTMLElement;
@@ -1555,7 +1662,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     errorBanner.classList.add('mecari-hidden');
   };
 
+  const plainTextPlaceholder = inputTextArea.placeholder;
+  const mcorpusPlaceholder =
+    inputTextArea.dataset['mcorpusPlaceholder'] ?? plainTextPlaceholder;
+
   const updateToolbarControlsState = (): void => {
+    const isMcorpusMode = mcorpusCheckbox.checked;
+    mcorpusHelperBar.classList.toggle('mecari-hidden', !isMcorpusMode);
+    inputTextArea.placeholder = isMcorpusMode
+      ? mcorpusPlaceholder
+      : plainTextPlaceholder;
+
+    const selectedModelId = getSelectedModelId(form);
+    const selectedModel =
+      MODELS.find((m) => m.id === selectedModelId) ?? MODELS[0];
+    const pitchExampleChips = mcorpusHelperBar.querySelectorAll<HTMLElement>(
+      '[data-requires-pitch]',
+    );
+    for (const chip of Array.from(pitchExampleChips)) {
+      chip.classList.toggle('mecari-hidden', !selectedModel.hasPitchAccent);
+    }
+
     const isStrictMode = pronModeSelect.value === 'strict';
     equivToggleBtn.classList.toggle('mecari-invisible', !isStrictMode);
     equivToggleBtn.tabIndex = isStrictMode ? 0 : -1;
@@ -1612,13 +1739,14 @@ document.addEventListener('DOMContentLoaded', async () => {
           ? '1 normalization edit'
           : `${data.changeCount} normalization edits`,
       );
-    } else {
-      parts.push('Input already normalized');
+    }
+    if (data.mcorpusWithoutAccent.length > 0 || data.sentenceText.length > 0) {
+      parts.push('Annotated output');
     }
     if (data.hasPitchAccent && data.accentLatticeJson.length > 0) {
-      parts.push('Mecari & pitch-accent lattices');
+      parts.push('Pronunciation and pitch-accent lattices');
     } else if (data.latticeJson.length > 0) {
-      parts.push('Mecari lattice');
+      parts.push('Lattice');
     }
     return parts.join(' · ');
   };
@@ -1645,6 +1773,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Keep hidden custom elements free of stale SVG layout while collapsed.
         normalizationOutput.replaceChildren();
         normalizationSection.classList.add('mecari-hidden');
+        mcorpusWithAccentOutput.textContent = '';
+        mcorpusWithAccentRow.classList.add('mecari-hidden');
+        mcorpusWithoutAccentOutput.textContent = '';
+        mcorpusWithoutAccentRow.classList.add('mecari-hidden');
+        sentenceTextOutput.textContent = '';
+        sentenceTextRow.classList.add('mecari-hidden');
+        mcorpusOutputSection.classList.add('mecari-hidden');
         mecariLatticeEl.removeAttribute('data-lattice');
         latticeSection.classList.add('mecari-hidden');
         accentLatticeEl.removeAttribute('data-lattice');
@@ -1660,7 +1795,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const data = latestInternalsData;
     if (data.hasNormalizationChanges && data.editSpans.length > 0) {
-      const inputUtf8 = textEncoder.encode(data.rawInput);
+      const inputUtf8 = textEncoder.encode(data.sourceText);
       const outputUtf8 = textEncoder.encode(data.normalizedText);
       renderNormalizationAlignmentFromSpans(
         inputUtf8,
@@ -1673,6 +1808,33 @@ document.addEventListener('DOMContentLoaded', async () => {
       normalizationOutput.replaceChildren();
       normalizationSection.classList.add('mecari-hidden');
     }
+
+    const hasMcorpusWithAccent =
+      data.hasPitchAccent && data.mcorpusWithAccent.length > 0;
+    const hasMcorpusWithoutAccent = data.mcorpusWithoutAccent.length > 0;
+    const hasSentenceText = data.isMcorpus && data.sentenceText.length > 0;
+
+    mcorpusWithAccentOutput.textContent = hasMcorpusWithAccent
+      ? data.mcorpusWithAccent
+      : '';
+    mcorpusWithAccentRow.classList.toggle(
+      'mecari-hidden',
+      !hasMcorpusWithAccent,
+    );
+    mcorpusWithoutAccentLabel.textContent = data.hasPitchAccent
+      ? 'mcorpus (without pitch accent)'
+      : 'mcorpus';
+    mcorpusWithoutAccentOutput.textContent = data.mcorpusWithoutAccent;
+    mcorpusWithoutAccentRow.classList.toggle(
+      'mecari-hidden',
+      !hasMcorpusWithoutAccent,
+    );
+    sentenceTextOutput.textContent = hasSentenceText ? data.sentenceText : '';
+    sentenceTextRow.classList.toggle('mecari-hidden', !hasSentenceText);
+    mcorpusOutputSection.classList.toggle(
+      'mecari-hidden',
+      !(hasMcorpusWithAccent || hasMcorpusWithoutAccent || hasSentenceText),
+    );
 
     if (data.latticeJson.length > 0) {
       mecariLatticeEl.setAttribute('data-lattice', data.latticeJson);
@@ -1698,6 +1860,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   ).has('model');
   const initialUrlState = populateFormFromUrl(
     form,
+    mcorpusCheckbox,
     showSemioticsCheckbox,
     fineAlignCheckbox,
     showPitchCheckbox,
@@ -1806,24 +1969,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     pronAlignerLoadPromise = (async () => {
       let buffer: WasmAlignedByteBuffer | null = null;
+      let cacheDone: Promise<void> = Promise.resolve();
+      let opened = false;
       try {
-        const {
-          response: resp,
-          fromCache,
-          cacheDone,
-        } = await openAssetResponse(PRON_ALIGNER_FILENAME);
+        const asset = await openAssetResponse(PRON_ALIGNER_FILENAME);
+        opened = true;
+        cacheDone = asset.cacheDone;
         buffer = await readResponseToAlignedBuffer(
           wasm,
-          resp,
+          asset.response,
           PRON_ALIGNER_FILENAME,
           alignerProgress,
-          fromCache,
+          asset.fromCache,
         );
         await cacheDone;
         checkWasmStatus(
           eng.loadPronAlignerFromBuffer(buffer),
           `Loading ${PRON_ALIGNER_FILENAME}`,
         );
+      } catch (err: unknown) {
+        if (opened && !isAbortError(err)) {
+          await cacheDone.catch(() => {});
+          await deleteCachedAsset(PRON_ALIGNER_FILENAME);
+        }
+        throw err;
       } finally {
         if (buffer !== null) {
           buffer.delete();
@@ -1853,22 +2022,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     scopedProgress.show(`Loading ${spec.label}…`, null);
     const loadPromise = (async () => {
       let buffer: WasmAlignedByteBuffer | null = null;
+      let cacheDone: Promise<void> = Promise.resolve();
+      let opened = false;
       try {
-        const {
-          response: resp,
-          fromCache,
-          cacheDone,
-        } = await openAssetResponse(spec.filename, signal);
+        const asset = await openAssetResponse(spec.filename, signal);
+        opened = true;
+        cacheDone = asset.cacheDone;
         if (signal.aborted) {
-          await resp.body?.cancel().catch(() => {});
+          await asset.response.body?.cancel().catch(() => {});
           throw createAbortError();
         }
         buffer = await readResponseToAlignedBuffer(
           wasm,
-          resp,
+          asset.response,
           spec.filename,
           scopedProgress,
-          fromCache,
+          asset.fromCache,
           signal,
         );
         if (signal.aborted) {
@@ -1904,6 +2073,12 @@ document.addEventListener('DOMContentLoaded', async () => {
           eng.loadModelFromBuffer(spec.id, buffer),
           `Initializing ${spec.filename}`,
         );
+      } catch (err: unknown) {
+        if (opened && !signal.aborted && !isAbortError(err)) {
+          await cacheDone.catch(() => {});
+          await deleteCachedAsset(spec.filename);
+        }
+        throw err;
       } finally {
         if (activeModelLoad?.controller === controller) {
           activeModelLoad = null;
@@ -1926,59 +2101,86 @@ document.addEventListener('DOMContentLoaded', async () => {
     internalsPanel.classList.add('mecari-hidden');
     normalizationOutput.replaceChildren();
     normalizationSection.classList.add('mecari-hidden');
+    mcorpusWithAccentOutput.textContent = '';
+    mcorpusWithAccentRow.classList.add('mecari-hidden');
+    mcorpusWithoutAccentOutput.textContent = '';
+    mcorpusWithoutAccentRow.classList.add('mecari-hidden');
+    sentenceTextOutput.textContent = '';
+    sentenceTextRow.classList.add('mecari-hidden');
+    mcorpusOutputSection.classList.add('mecari-hidden');
     mecariLatticeEl.removeAttribute('data-lattice');
     latticeSection.classList.add('mecari-hidden');
     accentLatticeEl.removeAttribute('data-lattice');
     accentLatticeSection.classList.add('mecari-hidden');
   };
 
+  type AssetProbeStatus = 'available' | 'missing' | 'unknown' | 'offline';
+
   interface ModelProbeResult {
     readonly availableModelIds: Set<string>;
-    readonly allNetworkFailed: boolean;
+    readonly missingModelIds: Set<string>;
+    readonly offlineUnavailableModelIds: Set<string>;
+    readonly offlineMode: boolean;
   }
+
+  let pillsDisabledForOffline = false;
 
   const probeAvailableModels = async (): Promise<ModelProbeResult> => {
     const availableModelIds = new Set<string>();
+    const missingModelIds = new Set<string>();
+    const offlineUnavailableModelIds = new Set<string>();
     const cache = await openModelCache();
-    let anyNetworkSucceeded = false;
+    let anyNetworkReachable = false;
+    let anyHardNetworkFailure = false;
+    let anyTimeoutOrServerError = false;
 
     const checkAsset = async (
       filename: string,
       isLoadedInEngine: boolean,
-    ): Promise<boolean> => {
-      const url = resolveModelAssetUrl(filename);
-      if (!isOfflineForUrl(url)) {
-        try {
-          const resp = await probeHeadResponse(url, true);
-          if (resp.ok || resp.status === 405 || resp.status === 501) {
-            anyNetworkSucceeded = true;
-            return true;
-          }
-          if (resp.status < 500 && resp.status !== 429) {
-            anyNetworkSucceeded = true;
-            return isLoadedInEngine;
-          }
-        } catch {
-          // Fall back to CacheStorage / in-memory check below.
-        }
-      }
+    ): Promise<AssetProbeStatus> => {
       if (isLoadedInEngine) {
-        return true;
+        return 'available';
       }
+      const url = resolveModelAssetUrl(filename);
+      let isCached = false;
       if (cache !== null) {
         try {
-          const cached = await cache.match(url);
-          if (cached) {
-            return true;
-          }
+          isCached = Boolean(await cache.match(url));
         } catch {
           // Ignore CacheStorage lookup errors while probing models.
         }
       }
-      return false;
+      if (isOfflineForUrl(url)) {
+        return isCached ? 'available' : 'offline';
+      }
+      try {
+        const resp = await probeHeadResponse(url, true);
+        if (resp.ok || resp.status === 405 || resp.status === 501) {
+          anyNetworkReachable = true;
+          return 'available';
+        }
+        if (
+          resp.status >= 400 &&
+          resp.status < 500 &&
+          resp.status !== 408 &&
+          resp.status !== 429
+        ) {
+          anyNetworkReachable = true;
+          return 'missing';
+        }
+        anyTimeoutOrServerError = true;
+        return isCached ? 'available' : 'unknown';
+      } catch (err: unknown) {
+        if (isAbortError(err)) {
+          anyTimeoutOrServerError = true;
+          return isCached ? 'available' : 'unknown';
+        }
+        anyHardNetworkFailure = true;
+        return isCached ? 'available' : 'offline';
+      }
     };
 
-    const [hasPronAligner, modelChecks] = await Promise.all([
+    const [pronAlignerStatus, modelChecks] = await Promise.all([
       checkAsset(
         PRON_ALIGNER_FILENAME,
         Boolean(engine && engine.hasPronAligner()),
@@ -1986,7 +2188,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       Promise.all(
         MODELS.map(async (candidate) => ({
           id: candidate.id,
-          ok: await checkAsset(
+          status: await checkAsset(
             candidate.filename,
             Boolean(engine && engine.hasModel(candidate.id)),
           ),
@@ -1994,25 +2196,55 @@ document.addEventListener('DOMContentLoaded', async () => {
       ),
     ]);
 
-    if (hasPronAligner) {
-      for (const {id, ok} of modelChecks) {
-        if (ok) {
+    const explicitOffline = isOfflineForUrl(
+      resolveModelAssetUrl(PRON_ALIGNER_FILENAME),
+    );
+    const offlineMode =
+      explicitOffline ||
+      (anyHardNetworkFailure &&
+        !anyNetworkReachable &&
+        !anyTimeoutOrServerError);
+
+    if (offlineMode) {
+      if (pronAlignerStatus === 'offline') {
+        for (const {id} of modelChecks) {
+          offlineUnavailableModelIds.add(id);
+        }
+      } else if (pronAlignerStatus === 'available') {
+        for (const {id, status} of modelChecks) {
+          if (status === 'available') {
+            availableModelIds.add(id);
+          } else {
+            offlineUnavailableModelIds.add(id);
+          }
+        }
+      }
+    } else if (pronAlignerStatus !== 'missing') {
+      for (const {id, status} of modelChecks) {
+        if (status === 'available') {
           availableModelIds.add(id);
+        } else if (status === 'missing') {
+          missingModelIds.add(id);
         }
       }
     }
     return {
       availableModelIds,
-      allNetworkFailed: !anyNetworkSucceeded,
+      missingModelIds,
+      offlineUnavailableModelIds,
+      offlineMode,
     };
   };
 
   const applyAvailableModelPills = (probeResult: ModelProbeResult): void => {
-    const {availableModelIds, allNetworkFailed} = probeResult;
+    const {missingModelIds, offlineUnavailableModelIds, offlineMode} =
+      probeResult;
     const radios = form.querySelectorAll<HTMLInputElement>(
       'input[type="radio"][name="model"]',
     );
-    if (availableModelIds.size === 0 && !allNetworkFailed) {
+    const hasAnyNonMissing = MODELS.some((m) => !missingModelIds.has(m.id));
+    if (!offlineMode && !hasAnyNonMissing) {
+      pillsDisabledForOffline = false;
       for (const radio of Array.from(radios)) {
         radio.disabled = false;
         const pillLabel = radio.closest('label');
@@ -2023,35 +2255,34 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     const currentModelId = getSelectedModelId(form);
-    const offlineMode =
-      isOfflineForUrl(resolveModelAssetUrl(PRON_ALIGNER_FILENAME)) ||
-      allNetworkFailed;
+    pillsDisabledForOffline = false;
     for (const radio of Array.from(radios)) {
       const isLoaded = Boolean(
         engine && engine.hasPronAligner() && engine.hasModel(radio.value),
       );
-      const isAvailable =
-        availableModelIds.has(radio.value) ||
-        isLoaded ||
-        (!offlineMode && radio.value === currentModelId);
-      radio.disabled = !isAvailable;
+      const isOfflineUnavailable =
+        !isLoaded && offlineUnavailableModelIds.has(radio.value);
+      const isMissing = !isLoaded && missingModelIds.has(radio.value);
+      const shouldDisable =
+        isOfflineUnavailable || (isMissing && radio.value !== currentModelId);
+      radio.disabled = shouldDisable;
+      if (isOfflineUnavailable) {
+        pillsDisabledForOffline = true;
+      }
       const pillLabel = radio.closest('label');
       if (pillLabel) {
-        pillLabel.title = isAvailable
-          ? ''
-          : offlineMode
-            ? 'Not cached for offline use'
-            : 'Unavailable in local ./models/ directory';
+        if (isOfflineUnavailable) {
+          pillLabel.title = 'Not cached for offline use';
+        } else if (shouldDisable) {
+          pillLabel.title = 'Unavailable in local ./models/ directory';
+        } else {
+          pillLabel.title = '';
+        }
       }
     }
   };
 
   const runAnalysis = async (): Promise<void> => {
-    if (wasmModule === null || engine === null || alignmentProvider === null) {
-      return;
-    }
-    const seq = ++requestSequence;
-    clearError();
     updateToolbarControlsState();
     syncUrlFromForm(
       form,
@@ -2068,6 +2299,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     const rawInput = inputTextArea.value;
     lastHandledInputValue = rawInput;
 
+    if (wasmModule === null || engine === null || alignmentProvider === null) {
+      return;
+    }
+    const seq = ++requestSequence;
+    clearError();
+    if (
+      latestInternalsData !== null &&
+      latestInternalsData.modelId !== selectedModel.id
+    ) {
+      clearOutputs();
+    }
     const needsModel = !engine.hasModel(selectedModel.id);
     abortSupersededModelLoad(needsModel ? selectedModel.id : null);
 
@@ -2101,7 +2343,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       progress.setReady(selectedModel);
 
-      const statusOrRes = engine.analyze(selectedModel.id, rawInput);
+      const isMcorpus = mcorpusCheckbox.checked;
+      const statusOrRes = engine.analyze(selectedModel.id, rawInput, isMcorpus);
       try {
         if (!statusOrRes.ok) {
           const status = statusOrRes.status;
@@ -2116,12 +2359,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const analysisResult = statusOrRes.value;
         try {
+          const sourceText = analysisResult.sourceText;
           const normalizedText = analysisResult.normalizedText;
           const hasNormalizationChanges = Boolean(
             analysisResult.hasNormalizationChanges,
           );
           const hasPitchAccent = Boolean(analysisResult.hasPitchAccent);
           const trailingWhitespace = analysisResult.trailingWhitespace;
+          const sentenceText = analysisResult.sentenceText;
+          const mcorpusWithAccent = analysisResult.mcorpusWithAccent;
+          const mcorpusWithoutAccent = analysisResult.mcorpusWithoutAccent;
           const latticeJson = analysisResult.latticeJson;
           const accentLatticeJson = analysisResult.accentLatticeJson;
 
@@ -2145,10 +2392,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             : null;
           let editSpans: NormalizationEditSpan[] = [];
           let changeCount = 0;
-          activeAnalysisRawInput = rawInput;
+          activeAnalysisRawInput = sourceText;
           activeNormalizationEdits = edits;
           try {
-            // Section 1: Annotated <mecari-ruby> output displaying rawInput.
+            // Section 1: Annotated <mecari-ruby> output displaying sourceText.
             const rubyConfig = readRubyRenderConfig(
               form,
               showSemioticsCheckbox.checked,
@@ -2178,12 +2425,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
           // Cache internals & render lazily only when internals are expanded.
           latestInternalsData = {
-            rawInput,
+            modelId: selectedModel.id,
+            isMcorpus,
+            sourceText,
             normalizedText,
             hasNormalizationChanges,
             editSpans,
             changeCount,
             hasPitchAccent,
+            sentenceText,
+            mcorpusWithAccent,
+            mcorpusWithoutAccent,
             latticeJson,
             accentLatticeJson,
           };
@@ -2197,6 +2449,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     } catch (err: unknown) {
       if (seq === requestSequence && !isAbortError(err)) {
+        clearOutputs();
         progress.setReady(selectedModel);
         showError(err instanceof Error ? err.message : String(err));
       }
@@ -2216,26 +2469,35 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   clearInputBtn.addEventListener('click', () => {
     inputTextArea.value = '';
-    lastHandledInputValue = '';
-    updateToolbarControlsState();
+    void runAnalysis();
+    inputTextArea.focus();
+  });
+
+  mcorpusHelperBar.addEventListener('click', (event: MouseEvent) => {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      return;
+    }
+    const chip = target.closest<HTMLButtonElement>('[data-mcorpus-example]');
+    const example = chip?.dataset['mcorpusExample'];
+    if (example === undefined) {
+      return;
+    }
+    mcorpusCheckbox.checked = true;
+    inputTextArea.value = example;
     void runAnalysis();
     inputTextArea.focus();
   });
 
   inputTextArea.addEventListener('input', () => {
-    lastHandledInputValue = inputTextArea.value;
-    updateToolbarControlsState();
     void runAnalysis();
   });
 
   form.addEventListener('change', (event: Event) => {
-    if (event.target === inputTextArea) {
-      if (inputTextArea.value === lastHandledInputValue) {
-        return;
-      }
-      lastHandledInputValue = inputTextArea.value;
-      updateToolbarControlsState();
-      void runAnalysis();
+    if (
+      event.target === inputTextArea &&
+      inputTextArea.value === lastHandledInputValue
+    ) {
       return;
     }
     if (
@@ -2243,9 +2505,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       event.target.name === 'model'
     ) {
       hasExplicitModelSelection = true;
-      const selectedModel =
-        MODELS.find((m) => m.id === getSelectedModelId(form)) ?? MODELS[0];
-      activeModelBadge.textContent = selectedModel.filename;
     }
     void runAnalysis();
   });
@@ -2259,6 +2518,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     equivalencesExpanded = false;
     const poppedState = populateFormFromUrl(
       form,
+      mcorpusCheckbox,
       showSemioticsCheckbox,
       fineAlignCheckbox,
       showPitchCheckbox,
@@ -2272,24 +2532,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     );
     const selectedModelId = getSelectedModelId(form);
     setSelectedModelId(form, selectedModelId);
-    const selectedModel =
-      MODELS.find((m) => m.id === selectedModelId) ?? MODELS[0];
-    activeModelBadge.textContent = selectedModel.filename;
-    lastHandledInputValue = inputTextArea.value;
-    updateToolbarControlsState();
     void runAnalysis();
   });
 
   try {
     progress.show('Loading Mecari WebAssembly runtime…', null);
-    void fetchModelsVersionLabel().then((version) => {
-      if (version !== null) {
-        updateModelsVersionBadge(version);
-      }
-    });
-    const [loadedWasm, probeResult] = await Promise.all([
+    const offlineAtStartup = isOfflineForUrl(
+      resolveModelAssetUrl(PRON_ALIGNER_FILENAME),
+    );
+    const [loadedWasm, startupOfflineProbe] = await Promise.all([
       loadMecariWasm(),
-      probeAvailableModels(),
+      offlineAtStartup ? probeAvailableModels() : Promise.resolve(null),
     ]);
     wasmModule = loadedWasm;
     engine = new wasmModule.MecariWebDemoEngine();
@@ -2302,11 +2555,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       }),
     );
 
-    if (probeResult.availableModelIds.size > 0) {
+    const selectFallbackModelIfUnavailable = (
+      probeResult: ModelProbeResult,
+    ): boolean => {
       const currentModelId = getSelectedModelId(form);
+      const currentUnavailable =
+        probeResult.missingModelIds.has(currentModelId) ||
+        probeResult.offlineUnavailableModelIds.has(currentModelId);
       if (
         !hasExplicitModelSelection &&
-        !probeResult.availableModelIds.has(currentModelId)
+        currentUnavailable &&
+        probeResult.availableModelIds.size > 0
       ) {
         const firstAvailable = MODELS.find((m) =>
           probeResult.availableModelIds.has(m.id),
@@ -2314,10 +2573,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (firstAvailable !== undefined) {
           setSelectedModelId(form, firstAvailable.id);
           activeModelBadge.textContent = firstAvailable.filename;
+          return true;
         }
       }
+      return false;
+    };
+
+    if (startupOfflineProbe !== null) {
+      selectFallbackModelIfUnavailable(startupOfflineProbe);
+      applyAvailableModelPills(startupOfflineProbe);
     }
-    applyAvailableModelPills(probeResult);
 
     let probeSequence = 0;
     const refreshAvailableModelPills = (retryIfUnloaded: boolean): void => {
@@ -2331,14 +2596,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         applyAvailableModelPills(result);
         if (
           retryIfUnloaded &&
-          !result.allNetworkFailed &&
+          !result.offlineMode &&
           engine !== null &&
           inputTextArea.value.trim().length > 0
         ) {
           const selectedId = getSelectedModelId(form);
           const selectedAvailable =
-            result.availableModelIds.size === 0 ||
-            result.availableModelIds.has(selectedId);
+            !result.missingModelIds.has(selectedId) &&
+            !result.offlineUnavailableModelIds.has(selectedId);
           if (
             selectedAvailable &&
             (!engine.hasPronAligner() || !engine.hasModel(selectedId))
@@ -2347,6 +2612,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           }
         }
       });
+    };
+    onLiveAssetNetworkSuccess = (): void => {
+      if (pillsDisabledForOffline) {
+        refreshAvailableModelPills(false);
+      }
     };
     window.addEventListener('online', () => {
       refreshAvailableModelPills(true);
@@ -2366,30 +2636,57 @@ document.addEventListener('DOMContentLoaded', async () => {
       refreshAvailableModelPills(false);
     });
 
-    let copyFeedbackTimer: number | null = null;
-    copyRubyBtn.addEventListener('click', () => {
-      void (async () => {
-        try {
-          await copyRubyToClipboard(rubyOutput);
-          if (copyFeedbackTimer !== null) {
-            window.clearTimeout(copyFeedbackTimer);
+    const attachCopyButton = (
+      button: HTMLButtonElement,
+      copyAction: () => Promise<void>,
+      errorContext: string,
+    ): void => {
+      let timer: number | null = null;
+      button.addEventListener('click', () => {
+        void (async () => {
+          try {
+            await copyAction();
+            if (timer !== null) {
+              window.clearTimeout(timer);
+            }
+            button.textContent = 'Copied!';
+            button.classList.add('is-copied');
+            timer = window.setTimeout(() => {
+              button.textContent = 'Copy';
+              button.classList.remove('is-copied');
+              timer = null;
+            }, 1500);
+          } catch (err: unknown) {
+            showError(
+              `Failed to copy ${errorContext}: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
-          copyRubyBtn.textContent = 'Copied!';
-          copyRubyBtn.classList.add('is-copied');
-          copyFeedbackTimer = window.setTimeout(() => {
-            copyRubyBtn.textContent = 'Copy';
-            copyRubyBtn.classList.remove('is-copied');
-            copyFeedbackTimer = null;
-          }, 1500);
-        } catch (err: unknown) {
-          showError(
-            `Failed to copy output: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      })();
-    });
+        })();
+      });
+    };
+
+    attachCopyButton(
+      copyRubyBtn,
+      () => copyRubyToClipboard(rubyOutput),
+      'output',
+    );
+    attachCopyButton(
+      copyMcorpusAccentBtn,
+      () => copyTextToClipboard(mcorpusWithAccentOutput.textContent ?? ''),
+      'mcorpus output',
+    );
+    attachCopyButton(
+      copyMcorpusNoAccentBtn,
+      () => copyTextToClipboard(mcorpusWithoutAccentOutput.textContent ?? ''),
+      'mcorpus output',
+    );
+    attachCopyButton(
+      copySentenceTextBtn,
+      () => copyTextToClipboard(sentenceTextOutput.textContent ?? ''),
+      'sentence text',
+    );
 
     equivToggleBtn.addEventListener('click', () => {
       equivalencesExpanded = !equivalencesExpanded;
@@ -2413,7 +2710,47 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     await runAnalysis();
+
+    // Defer non-critical background fetches (service worker precache, version
+    // badge, and probing other models) until after the initial model loads so
+    // they do not contend with startup on high-latency hosts.
+    if (startupOfflineProbe === null) {
+      const selectedModelId = getSelectedModelId(form);
+      const hasInFlightLoad =
+        pronAlignerLoadPromise !== null || activeModelLoad !== null;
+      const initialLoadFailed =
+        !hasInFlightLoad &&
+        inputTextArea.value.trim().length > 0 &&
+        (!engine.hasPronAligner() || !engine.hasModel(selectedModelId));
+      if (initialLoadFailed && !hasExplicitModelSelection) {
+        const probeSeq = ++probeSequence;
+        const fallbackProbe = await probeAvailableModels();
+        if (probeSeq === probeSequence) {
+          const switched = selectFallbackModelIfUnavailable(fallbackProbe);
+          applyAvailableModelPills(fallbackProbe);
+          if (switched) {
+            await runAnalysis();
+          }
+        }
+      } else {
+        const probeSeq = ++probeSequence;
+        void probeAvailableModels().then((result) => {
+          if (probeSeq !== probeSequence) {
+            return;
+          }
+          applyAvailableModelPills(result);
+        });
+      }
+    }
+    void fetchModelsVersionLabel().then((version) => {
+      if (version !== null) {
+        updateModelsVersionBadge(version);
+      }
+    });
+    registerServiceWorker();
   } catch (err: unknown) {
+    alignmentProvider = null;
+    loadingStatusText.textContent = '';
     loadingStatusDot.classList.remove('is-loading');
     progressBar.classList.remove('is-active');
     showError(

@@ -141,6 +141,20 @@ TEST(ParseMcorpusTest, Unannotated) {
               )pb"));
 }
 
+TEST(ParseMcorpusTest, RawSurfacesPreserveWhitespaceAndExcludeMarkup) {
+  const auto sentence =
+      ParseMcorpusSentenceWithRawSurfaces("  [橋](^はし!)  [駅]{えき}　");
+  ABSL_ASSERT_OK(sentence.status());
+  ASSERT_EQ(sentence->tokens_size(), 5);
+  EXPECT_EQ(sentence->tokens(0).surface(), "  ");
+  EXPECT_EQ(sentence->tokens(1).surface(), "橋");
+  EXPECT_EQ(sentence->tokens(1).pron_parts(0).accent().type(), 2);
+  EXPECT_EQ(sentence->tokens(2).surface(), "  ");
+  EXPECT_EQ(sentence->tokens(3).surface(), "駅");
+  EXPECT_FALSE(sentence->tokens(3).has_preceding_space());
+  EXPECT_EQ(sentence->tokens(4).surface(), "　");
+}
+
 TEST(ParseMcorpusTest, UnannotatedFollowedBySpaceAndExplicit) {
   TrainingCorpus corpus;
   ABSL_ASSERT_OK(

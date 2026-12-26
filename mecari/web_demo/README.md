@@ -32,9 +32,21 @@ pitch-accent predictor — compiled with Emscripten and bundled with TypeScript 
     `CacheStorage` (`HEAD` freshness check via `ETag` / `Last-Modified` +
     `Content-Length` when online), and precaches the app shell (`sw.js`) so
     previously loaded models work offline across reloads.
+-   **Optional
+    [`mcorpus`](https://github.com/google/mecari/blob/main/mecari/mcorpus/README.md)
+    constraints input (`?format=mcorpus`)**: plain text by default, with an
+    opt-in **Constraints** toggle below the input that reveals inline examples
+    (hiding pitch-accent examples on non-accent models) and a link to the
+    `mcorpus` syntax documentation. Constraints and `#` comments end at the line
+    break. Mecari joins the lines with newlines, then normalizes and analyzes
+    the whole input just like plain text. Annotate words or punctuation, not
+    whitespace alone.
 -   **Collapsible Analysis Internals (`?internals=1`)** with lazy DOM rendering:
     -   **Input Normalization** (`NormalizeAndRewrite` + `icu::Edits`) 2-row
         diff table (`Original` / `Normalized`).
+    -   **Annotated**: serialized `mcorpus` output (with and without pitch
+        accent for pitch-accent models) plus plain sentence text when
+        constraints mode is enabled, each with a copy button.
     -   **Mecari Lattice** (joint SUW tokenization & pronunciation structured
         perceptron paths) and **Pitch Accent Lattice** (accent phrase boundary &
         downstep Viterbi trellis) rendered with `<subako-nlp-text-lattice>`.

@@ -144,6 +144,7 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
   emscripten::register_vector<WebDemoToken>("VectorToken");
 
   emscripten::class_<WebDemoAnalysisResult>("WebDemoAnalysisResult")
+      .property("sourceText", &WebDemoAnalysisResult::source_text)
       .property("normalizedText", &WebDemoAnalysisResult::normalized_text)
       .property("normalizationEdits",
                 &WebDemoAnalysisResult::normalization_edits)
@@ -153,6 +154,11 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
       .property("tokens", &WebDemoAnalysisResult::tokens)
       .property("trailingWhitespace",
                 &WebDemoAnalysisResult::trailing_whitespace)
+      .property("sentenceText", &WebDemoAnalysisResult::sentence_text)
+      .property("mcorpusWithAccent",
+                &WebDemoAnalysisResult::mcorpus_with_accent)
+      .property("mcorpusWithoutAccent",
+                &WebDemoAnalysisResult::mcorpus_without_accent)
       .property("latticeJson", &WebDemoAnalysisResult::lattice_json)
       .property("accentLatticeJson",
                 &WebDemoAnalysisResult::accent_lattice_json);
@@ -252,12 +258,12 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
       .function(
           "analyze",
           +[](const MecariWebDemoEngine& engine, const std::string& model_id,
-              const std::string& raw_input)
-              -> absl::StatusOr<WebDemoAnalysisResult> {
+              const std::string& raw_input,
+              bool is_mcorpus) -> absl::StatusOr<WebDemoAnalysisResult> {
             if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
               return s;
             }
-            return engine.Analyze(model_id, raw_input);
+            return engine.Analyze(model_id, raw_input, is_mcorpus);
           })
       .function(
           "alignPronunciation",

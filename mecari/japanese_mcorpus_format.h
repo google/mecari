@@ -33,6 +33,12 @@ absl::Status ParseMcorpus(absl::string_view contents, bool add_line_summary,
 absl::Status ParseMcorpusSentence(absl::string_view contents,
                                   AnnotatedSentence* sentence);
 
+// Joins mcorpus lines as one sentence with literal newlines. Keeps whitespace
+// in token surfaces rather than folding it into has_preceding_space, so callers
+// can map the original token boundaries through whole-text normalization.
+absl::StatusOr<AnnotatedSentence> ParseMcorpusSentenceWithRawSurfaces(
+    absl::string_view contents);
+
 absl::Status SerializeMcorpus(const TrainingCorpus& corpus, std::ostream* out);
 absl::StatusOr<std::string> SerializeMcorpus(const TrainingCorpus& corpus);
 

@@ -83,58 +83,62 @@ std::size_t FindNextPronStartMarker(absl::string_view str) {
 }
 
 absl::Status ParsePronPartWithInlineAccent(
-    absl::string_view pron_part_str,
+    absl::string_view remaining,
     google::protobuf::RepeatedPtrField<Token::PronPart>* pron_parts) {
-  auto& out_part = *pron_parts->Add();
-  if (pron_part_str[0] == '^') {
-    out_part.mutable_accent()->set_begin_group(true);
-    pron_part_str.remove_prefix(1);
-  } else if (pron_part_str[0] == '>') {
-    out_part.mutable_accent()->set_begin_group(false);
-    pron_part_str.remove_prefix(1);
-  }
+  while (!remaining.empty()) {
+    auto& out_part = *pron_parts->Add();
+    if (remaining[0] == '^') {
+      out_part.mutable_accent()->set_begin_group(true);
+      remaining.remove_prefix(1);
+    } else if (remaining[0] == '>') {
+      out_part.mutable_accent()->set_begin_group(false);
+      remaining.remove_prefix(1);
+    }
 
-  const size_t spelling_separator = pron_part_str.find('/');
+    size_t spelling_separator = remaining.find('/');
+    absl::string_view pron_part_str = remaining;
 
-  // If there is another ^ or >, consider it a start of a new part.
-  {
-    const std::size_t next_marker = FindNextPronStartMarker(pron_part_str);
+    // If there is another ^ or > before any spelling separator, split there.
+    const std::size_t next_marker = FindNextPronStartMarker(remaining);
     if (next_marker != absl::string_view::npos &&
         next_marker < spelling_separator) {
-      ABSL_RETURN_IF_ERROR(ParsePronPartWithInlineAccent(
-          pron_part_str.substr(next_marker), pron_parts));
-      pron_part_str.remove_suffix(pron_part_str.size() - next_marker);
+      pron_part_str = remaining.substr(0, next_marker);
+      remaining.remove_prefix(next_marker);
+      spelling_separator = absl::string_view::npos;
+    } else {
+      remaining = {};
     }
-  }
 
-  if (spelling_separator != std::string::npos) {
-    out_part.set_spelling(pron_part_str.substr(spelling_separator + 1));
-    pron_part_str.remove_suffix(pron_part_str.size() - spelling_separator);
-  }
+    if (spelling_separator != absl::string_view::npos) {
+      out_part.set_spelling(pron_part_str.substr(spelling_separator + 1));
+      pron_part_str.remove_suffix(pron_part_str.size() - spelling_separator);
+    }
 
-  const std::size_t inline_down_pitch_pos = pron_part_str.find('!');
-  if (inline_down_pitch_pos != absl::string_view::npos) {
-    if (inline_down_pitch_pos == 0)
+    const std::size_t inline_down_pitch_pos = pron_part_str.find('!');
+    if (inline_down_pitch_pos != absl::string_view::npos) {
+      if (inline_down_pitch_pos == 0)
+        return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
+               << "Down-pitch indicator [!] without preceding pron: ["
+               << pron_part_str << "]";
+      if (pron_part_str.find('!', inline_down_pitch_pos + 1) !=
+          absl::string_view::npos)
+        return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
+               << "Multiple ! in the same part: [" << pron_part_str << "]";
+      out_part.mutable_accent()->set_type(
+          LengthInMora(pron_part_str.substr(0, inline_down_pitch_pos)));
+      absl::StrAppend(out_part.mutable_pron(),
+                      pron_part_str.substr(0, inline_down_pitch_pos),
+                      pron_part_str.substr(
+                          inline_down_pitch_pos + 1,
+                          pron_part_str.size() - inline_down_pitch_pos - 1));
+    } else {
+      out_part.set_pron(pron_part_str);
+    }
+
+    if (out_part.pron().empty() && out_part.has_accent()) {
       return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
-             << "Down-pitch indicator [!] without preceding pron: ["
-             << pron_part_str << "]";
-    if (pron_part_str.find('!', inline_down_pitch_pos + 1) !=
-        absl::string_view::npos)
-      return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
-             << "Multiple ! in the same part: [" << pron_part_str << "]";
-    out_part.mutable_accent()->set_type(
-        LengthInMora(pron_part_str.substr(0, inline_down_pitch_pos)));
-    absl::StrAppend(
-        out_part.mutable_pron(), pron_part_str.substr(0, inline_down_pitch_pos),
-        pron_part_str.substr(inline_down_pitch_pos + 1,
-                             pron_part_str.size() - inline_down_pitch_pos - 1));
-  } else {
-    out_part.set_pron(pron_part_str);
-  }
-
-  if (out_part.pron().empty() && out_part.has_accent()) {
-    return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
-           << "Accent annotation on an empty pron part";
+             << "Accent annotation on an empty pron part";
+    }
   }
   return absl::OkStatus();
 }
