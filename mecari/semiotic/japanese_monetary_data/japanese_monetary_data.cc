@@ -23,6 +23,8 @@
 #include "absl/algorithm/container.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -36,6 +38,12 @@ namespace mecari {
 
 namespace {
 
+#ifdef __ANDROID__
+constexpr std::uintptr_t kRequiredTrieAlignment = 4;
+#else
+constexpr std::uintptr_t kRequiredTrieAlignment = 8;
+#endif
+
 // Implementation of `str->string_view()` for Abseil string views.
 absl::string_view FbStrView(const flatbuffers::String* str) {
   if (str == nullptr) return {};
@@ -43,6 +51,56 @@ absl::string_view FbStrView(const flatbuffers::String* str) {
 }
 
 }  // namespace
+
+absl::StatusOr<JapaneseMonetaryData> JapaneseMonetaryData::From(
+    const JapaneseMonetaryDataBuffer* data) {
+  if (data == nullptr) {
+    return absl::InvalidArgumentError("JapaneseMonetaryDataBuffer is null.");
+  }
+  if (data->symbols_trie() == nullptr || data->symbols_trie()->empty() ||
+      data->reverse_symbols_trie() == nullptr ||
+      data->reverse_symbols_trie()->empty() || data->symbols() == nullptr ||
+      data->reverse_symbols() == nullptr || data->currencies() == nullptr) {
+    return absl::InvalidArgumentError(
+        "JapaneseMonetaryDataBuffer is missing required fields.");
+  }
+  if (reinterpret_cast<std::uintptr_t>(data->symbols_trie()->data()) %
+              kRequiredTrieAlignment !=
+          0 ||
+      reinterpret_cast<std::uintptr_t>(data->reverse_symbols_trie()->data()) %
+              kRequiredTrieAlignment !=
+          0) {
+    return absl::InvalidArgumentError(
+        "JapaneseMonetaryDataBuffer trie data is not properly aligned.");
+  }
+  const std::size_t num_currencies = data->currencies()->size();
+  for (const CurrencySymbol* sym : *data->symbols()) {
+    if (sym->currency_info_index() >= num_currencies) {
+      return absl::InvalidArgumentError(
+          "JapaneseMonetaryDataBuffer.symbols has out-of-range "
+          "currency_info_index.");
+    }
+  }
+  for (const CurrencySymbol* sym : *data->reverse_symbols()) {
+    if (sym->currency_info_index() >= num_currencies) {
+      return absl::InvalidArgumentError(
+          "JapaneseMonetaryDataBuffer.reverse_symbols has out-of-range "
+          "currency_info_index.");
+    }
+  }
+  JapaneseMonetaryData result(data);
+  if (data->symbols()->size() < result.symbols_trie_->size()) {
+    return absl::InvalidArgumentError(
+        "JapaneseMonetaryDataBuffer.symbols has fewer entries than "
+        "symbols_trie.");
+  }
+  if (data->reverse_symbols()->size() < result.reverse_symbols_trie_->size()) {
+    return absl::InvalidArgumentError(
+        "JapaneseMonetaryDataBuffer.reverse_symbols has fewer entries than "
+        "reverse_symbols_trie.");
+  }
+  return result;
+}
 
 JapaneseMonetaryData::JapaneseMonetaryData(
     const JapaneseMonetaryDataBuffer* data)

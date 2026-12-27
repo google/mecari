@@ -58,34 +58,44 @@ class EntryBuilderVisitor {
 }  // namespace
 
 absl::StatusOr<HamlexJapaneseLexicon> HamlexJapaneseLexicon::From(
-    const HamlexJapaneseLexiconDataFb* fb) {
-  ABSL_ASSIGN_OR_RETURN(auto data, HamlexJapaneseLexiconData::From(fb));
+    const HamlexJapaneseLexiconDataFb* fb, ValidationMode validation) {
+  if (fb == nullptr) {
+    return absl::InvalidArgumentError("HamlexJapaneseLexiconDataFb is null.");
+  }
+  ABSL_ASSIGN_OR_RETURN(auto data,
+                        HamlexJapaneseLexiconData::From(fb, validation));
   return HamlexJapaneseLexicon{std::move(data)};
 }
 
 // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
 // correct identifier.
 absl::StatusOr<HamlexJapaneseLexicon> HamlexJapaneseLexicon::From(
-    std::string&& data) {
-  return From(std::make_unique<std::string>(std::move(data)));
+    std::string&& data, ValidationMode validation) {
+  return From(std::make_unique<std::string>(std::move(data)), validation);
 }
 
 // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
 // correct identifier.
 absl::StatusOr<HamlexJapaneseLexicon> HamlexJapaneseLexicon::From(
-    std::unique_ptr<std::string> data) {
-  ABSL_ASSIGN_OR_RETURN(auto lex_data, HamlexJapaneseLexiconData::From(*data));
+    std::unique_ptr<std::string> data, ValidationMode validation) {
+  if (data == nullptr) {
+    return absl::InvalidArgumentError("Lexicon buffer is null.");
+  }
+  ABSL_ASSIGN_OR_RETURN(auto lex_data,
+                        HamlexJapaneseLexiconData::From(*data, validation));
   return HamlexJapaneseLexicon{std::move(lex_data), std::move(data)};
 }
 
 // `data` must contain a `HamlexJapaneseLexiconDataFb` with the correct
 // identifier.
 absl::StatusOr<HamlexJapaneseLexicon> HamlexJapaneseLexicon::From(
-    flatbuffers::DetachedBuffer&& data) {
+    flatbuffers::DetachedBuffer&& data, ValidationMode validation) {
   ABSL_ASSIGN_OR_RETURN(
       auto lex_data,
-      HamlexJapaneseLexiconData::From(absl::string_view(
-          reinterpret_cast<const char*>(data.data()), data.size())));
+      HamlexJapaneseLexiconData::From(
+          absl::string_view(reinterpret_cast<const char*>(data.data()),
+                            data.size()),
+          validation));
   return HamlexJapaneseLexicon{std::move(lex_data), std::move(data)};
 }
 

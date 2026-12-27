@@ -14,15 +14,20 @@
 
 #include "mecari/semiotic/time_zone_data/time_zone_data.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "flatbuffers/buffer.h"
+#include "flatbuffers/flatbuffer_builder.h"
 #include "gloop/util/task/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -118,6 +123,38 @@ TEST(TimeZoneData, Spelling) {
   ASSERT_EQ(verbalization.size(), 2);
   EXPECT_EQ(verbalization[0].spelling, "日本");
   EXPECT_EQ(verbalization[1].spelling, "標準時");
+}
+
+TEST(TimeZoneData, FromValidatesNullAndAlignment) {
+  EXPECT_THAT(TimeZoneData::From(nullptr),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  {
+    flatbuffers::FlatBufferBuilder empty_fbb;
+    empty_fbb.Finish(CreateTimeZoneDataBuffer(empty_fbb));
+    const auto* empty_root =
+        flatbuffers::GetRoot<TimeZoneDataBuffer>(empty_fbb.GetBufferPointer());
+    EXPECT_THAT(TimeZoneData::From(empty_root),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+  ABSL_ASSERT_OK_AND_ASSIGN(const TimeZoneData valid,
+                            TimeZoneData::From(&GetDataBuffer()));
+  EXPECT_TRUE(valid.MatchPrefix("JST ").has_value());
+
+  std::string raw;
+  ABSL_ASSERT_OK(
+      filesystem::GetContents(::mecari::testing::GetDataDependencyFilepath(
+                                  "mecari/mecari/semiotic/time_zone_data/"
+                                  "time_zone_data_ja_jp.bin"),
+                              &raw, /*is_binary=*/true));
+#ifndef __ANDROID__
+  std::vector<uint64_t> storage((raw.size() + 4 + 7) / 8, 0);
+  char* unaligned_base = reinterpret_cast<char*>(storage.data()) + 4;
+  std::copy(raw.begin(), raw.end(), unaligned_base);
+  const auto* misaligned =
+      flatbuffers::GetRoot<TimeZoneDataBuffer>(unaligned_base);
+  EXPECT_THAT(TimeZoneData::From(misaligned),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+#endif
 }
 
 }  // namespace

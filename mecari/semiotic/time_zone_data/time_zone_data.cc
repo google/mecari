@@ -20,6 +20,8 @@
 
 #include "absl/container/inlined_vector.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/string_view.h"
@@ -36,6 +38,12 @@ namespace mecari {
 
 namespace {
 
+#ifdef __ANDROID__
+constexpr std::uintptr_t kRequiredTrieAlignment = 4;
+#else
+constexpr std::uintptr_t kRequiredTrieAlignment = 8;
+#endif
+
 // Implementation of `str->string_view()` for Abseil string views.
 absl::string_view FbStrView(const flatbuffers::String* str) {
   if (str == nullptr) return {};
@@ -43,6 +51,30 @@ absl::string_view FbStrView(const flatbuffers::String* str) {
 }
 
 }  // namespace
+
+absl::StatusOr<TimeZoneData> TimeZoneData::From(
+    const TimeZoneDataBuffer* data) {
+  if (data == nullptr) {
+    return absl::InvalidArgumentError("TimeZoneDataBuffer is null.");
+  }
+  if (data->trie() == nullptr || data->trie()->empty() ||
+      data->time_zones() == nullptr) {
+    return absl::InvalidArgumentError(
+        "TimeZoneDataBuffer is missing required fields.");
+  }
+  if (reinterpret_cast<std::uintptr_t>(data->trie()->data()) %
+          kRequiredTrieAlignment !=
+      0) {
+    return absl::InvalidArgumentError(
+        "TimeZoneDataBuffer.trie is not properly aligned.");
+  }
+  TimeZoneData result(data);
+  if (data->time_zones()->size() < result.trie_->size()) {
+    return absl::InvalidArgumentError(
+        "TimeZoneDataBuffer.time_zones has fewer entries than trie.");
+  }
+  return result;
+}
 
 TimeZoneData::TimeZoneData(const TimeZoneDataBuffer* data) {
   if (data != nullptr) {

@@ -69,6 +69,8 @@ cc_library(
         "//mecari:japanese_pron_and_lex_accent",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@flatbuffers",
         "@marisa-trie//:marisa-trie",
@@ -104,6 +106,8 @@ cc_test(
         "//mecari/testing:mecari_test_main",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@flatbuffers",
     ],
 )

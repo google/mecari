@@ -22,6 +22,7 @@
 #include <ostream>
 
 #include "absl/container/inlined_vector.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "flatbuffers/flatbuffers.h"
 #include "flatbuffers/string.h"
@@ -44,6 +45,15 @@ class JapaneseMonetaryData {
     CurrencyUnitCountryVerbalizationType verbalization_type;
   };
 
+  // Validates required fields, trie alignment, vector lengths against trie key
+  // counts, and all `currency_info_index` values against `currencies()`.
+  //
+  // Complexity: O(symbols->size() + reverse_symbols->size()) time, O(1) extra
+  // space (maps both Marisa tries and scans both symbol vectors once).
+  static absl::StatusOr<JapaneseMonetaryData> From(
+      const JapaneseMonetaryDataBuffer* data);
+
+  // Prefer `From()` unless `data` has already been validated.
   explicit JapaneseMonetaryData(const JapaneseMonetaryDataBuffer* data);
 
   JapaneseMonetaryData(JapaneseMonetaryData&& other) noexcept

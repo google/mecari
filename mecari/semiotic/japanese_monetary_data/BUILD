@@ -129,6 +129,8 @@ cc_library(
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@flatbuffers",
         "@marisa-trie//:marisa-trie",
@@ -146,6 +148,8 @@ cc_test(
         "//mecari/testing:get_runfiles_dir",
         "//mecari/testing:mecari_test_main",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@flatbuffers",
     ],
 )

@@ -14,12 +14,17 @@
 
 #include "mecari/semiotic/japanese_monetary_data/japanese_monetary_data.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "flatbuffers/buffer.h"
+#include "flatbuffers/flatbuffer_builder.h"
 #include "gloop/util/task/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -145,6 +150,38 @@ TEST(JapaneseMonetaryDataTest, LongestSymbolSuffix) {
   ASSERT_TRUE(info.has_value());
   EXPECT_EQ(info->symbol, "US$");
   EXPECT_EQ(info->currency_info.iso4217_code()->str(), "USD");
+}
+
+TEST(JapaneseMonetaryDataTest, FromValidatesNullAndAlignment) {
+  EXPECT_THAT(JapaneseMonetaryData::From(nullptr),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  {
+    flatbuffers::FlatBufferBuilder empty_fbb;
+    empty_fbb.Finish(CreateJapaneseMonetaryDataBuffer(empty_fbb));
+    const auto* empty_root = flatbuffers::GetRoot<JapaneseMonetaryDataBuffer>(
+        empty_fbb.GetBufferPointer());
+    EXPECT_THAT(JapaneseMonetaryData::From(empty_root),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+  ABSL_ASSERT_OK_AND_ASSIGN(const JapaneseMonetaryData valid,
+                            JapaneseMonetaryData::From(&GetDataBuffer()));
+  EXPECT_TRUE(valid.FindBySymbol("USD").has_value());
+
+  std::string raw;
+  ABSL_ASSERT_OK(filesystem::GetContents(
+      ::mecari::testing::GetDataDependencyFilepath(
+          "mecari/mecari/semiotic/japanese_monetary_data/"
+          "japanese_monetary_data.bin"),
+      &raw, /*is_binary=*/true));
+#ifndef __ANDROID__
+  std::vector<uint64_t> storage((raw.size() + 4 + 7) / 8, 0);
+  char* unaligned_base = reinterpret_cast<char*>(storage.data()) + 4;
+  std::copy(raw.begin(), raw.end(), unaligned_base);
+  const auto* misaligned =
+      flatbuffers::GetRoot<JapaneseMonetaryDataBuffer>(unaligned_base);
+  EXPECT_THAT(JapaneseMonetaryData::From(misaligned),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+#endif
 }
 
 }  // namespace

@@ -41,6 +41,10 @@ namespace mecari {
 // lexicon.
 class JapanesePronunciationListData {
  public:
+  // Validates null/alignment/non-empty invariants and maps the trie and
+  // `ShrunkArray` index without scanning entries.
+  //
+  // Complexity: O(1) time (maps Marisa trie metadata and binds `ShrunkArray`).
   static absl::StatusOr<JapanesePronunciationListData> From(
       const JapanesePronunciationListDataFb* data);
 
@@ -267,6 +271,13 @@ class JapanesePronunciationListData {
   PronunciationsIteratorRange operator[](uint32_t spelling_index) const {
     return PronunciationsIteratorRange{GetEncoded(spelling_index)};
   }
+
+  // Validates that all spelling indices in `[0, num_spellings)` map to valid
+  // keys in the pronunciation trie.
+  //
+  // Complexity: O(num_spellings) time, O(1) extra space (one `ShrunkArray`
+  // lookup per spelling).
+  absl::Status ValidateSpellingIndices(std::size_t num_spellings) const;
 
  private:
   std::string GetEncoded(uint32_t spelling_index) const;

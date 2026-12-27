@@ -20,6 +20,7 @@
 #include <ostream>
 
 #include "absl/container/inlined_vector.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffers.h"
@@ -37,6 +38,14 @@ namespace mecari {
 
 class TimeZoneData {
  public:
+  // Validates required fields, trie alignment, and that `time_zones()` covers
+  // all trie key IDs.
+  //
+  // Complexity: O(1) time (maps Marisa trie metadata and compares vector size
+  // against trie key count).
+  static absl::StatusOr<TimeZoneData> From(const TimeZoneDataBuffer* data);
+
+  // Prefer `From()` unless `data` has already been validated.
   explicit TimeZoneData(const TimeZoneDataBuffer* data);
 
   TimeZoneData(TimeZoneData&& other) noexcept

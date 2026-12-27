@@ -249,23 +249,43 @@ class HamlexJapaneseLexicon {
     friend class HamlexJapaneseLexicon;
   };
 
+  using ValidationMode = HamlexJapaneseLexiconData::ValidationMode;
+
   // `fb` must not be null and must outlive the result.
+  //
+  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`;
+  // O(entry_list_offsets bytes + entry_list_data bytes + num_spellings) time
+  // with O(1) extra space for `ValidationMode::kFull`.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      const HamlexJapaneseLexiconDataFb* fb);
+      const HamlexJapaneseLexiconDataFb* fb,
+      ValidationMode validation = ValidationMode::kBasic);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
   // correct identifier.
-  static absl::StatusOr<HamlexJapaneseLexicon> From(std::string&& data);
+  //
+  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`
+  // (`flatbuffers::Verifier` checks `[ubyte]` vector bounds in O(1)); linear in
+  // payload bytes and spellings for `ValidationMode::kFull`.
+  static absl::StatusOr<HamlexJapaneseLexicon> From(
+      std::string&& data, ValidationMode validation = ValidationMode::kBasic);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
   // correct identifier.
+  //
+  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`; linear in
+  // payload bytes and spellings for `ValidationMode::kFull`.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      std::unique_ptr<std::string> data);
+      std::unique_ptr<std::string> data,
+      ValidationMode validation = ValidationMode::kBasic);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` with the correct
   // identifier.
+  //
+  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`; linear in
+  // payload bytes and spellings for `ValidationMode::kFull`.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      flatbuffers::DetachedBuffer&& data);
+      flatbuffers::DetachedBuffer&& data,
+      ValidationMode validation = ValidationMode::kBasic);
 
   explicit HamlexJapaneseLexicon(
       HamlexJapaneseLexiconData&& data,
