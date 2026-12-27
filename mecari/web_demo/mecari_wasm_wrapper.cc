@@ -258,6 +258,16 @@ EMSCRIPTEN_BINDINGS(MecariWebDemo) {
       .function(
           "analyze",
           +[](const MecariWebDemoEngine& engine, const std::string& model_id,
+              const std::string& raw_input)
+              -> absl::StatusOr<WebDemoAnalysisResult> {
+            if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
+              return s;
+            }
+            return engine.Analyze(model_id, raw_input, /*is_mcorpus=*/false);
+          })
+      .function(
+          "analyze",
+          +[](const MecariWebDemoEngine& engine, const std::string& model_id,
               const std::string& raw_input,
               bool is_mcorpus) -> absl::StatusOr<WebDemoAnalysisResult> {
             if (absl::Status s = EnsureIcuDataInitialized(); !s.ok()) {
