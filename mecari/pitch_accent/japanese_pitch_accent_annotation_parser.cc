@@ -135,9 +135,11 @@ absl::Status ParsePronPartWithInlineAccent(
       out_part.set_pron(pron_part_str);
     }
 
-    if (out_part.pron().empty() && out_part.has_accent()) {
+    if (out_part.pron().empty()) {
       return absl::StatusBuilder(absl::StatusCode::kInvalidArgument)
-             << "Accent annotation on an empty pron part";
+             << (out_part.has_accent()
+                     ? "Accent annotation on an empty pron part"
+                     : "Empty pron part");
     }
   }
   return absl::OkStatus();

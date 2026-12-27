@@ -15,6 +15,7 @@
 #ifndef MECARI_PITCH_ACCENT_JAPANESE_ACCENT_LABEL_H_
 #define MECARI_PITCH_ACCENT_JAPANESE_ACCENT_LABEL_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,6 +40,14 @@ inline void PrintAccentDebugString(std::string* out,
   constexpr char kAccentContinueGroup = '>';
   *out += accent.phrase_start ? kAccentBeginGroup : kAccentContinueGroup;
   absl::StrAppend(out, accent.type);
+}
+
+// Returns true if (phrase_start, down_pitch_mora) fits in the byte encoding
+// used for optional accent labels (`EncodeAccentLabel(...) + 1` must be in
+// `[1, 255]`, since `0` is reserved for unset).
+constexpr bool IsValidEncodedAccentLabel(bool phrase_start,
+                                         std::size_t down_pitch_mora) {
+  return down_pitch_mora < 127 || (down_pitch_mora == 127 && !phrase_start);
 }
 
 // Encodes accent information in a byte.

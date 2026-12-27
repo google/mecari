@@ -80,10 +80,12 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
   std::size_t subnode_pron_pos = 0;
   std::size_t subnode_mora_pos = 0;
   bool subnode_has_accent = false;
+  bool subnode_phrase_start = false;
   for (const auto& alignment_pair : mora_alignment) {
     const bool part_has_accent = token_part().has_accent();
     if (subnode_pron_pos == 0) {
       subnode_has_accent = part_has_accent;
+      subnode_phrase_start = false;
     } else if (subnode_has_accent != part_has_accent) {
       // A subnode has only one pitch label. Mixing coverage would either
       // erase a label or extend it to an unlabeled span.
@@ -95,6 +97,7 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
       if (subnode_pron_pos != 0) {
         return false;
       }
+      subnode_phrase_start = true;
       if (results != nullptr) (*results)[subnode_index].phrase_start = true;
     }
 
@@ -147,6 +150,10 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
       if (subnode_pron_pos == node.subnodes[subnode_index].pron().size()) {
         subnode_pron_pos = 0;
         if (accent_matched) {
+          if (!IsValidEncodedAccentLabel(subnode_phrase_start,
+                                         subnode_mora_pos)) {
+            return false;
+          }
           if (results != nullptr)
             (*results)[subnode_index].type = subnode_mora_pos;
           accent_matched = false;
@@ -155,6 +162,7 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
           (*results)[subnode_index].type = 0;
         }
         subnode_mora_pos = 0;
+        subnode_phrase_start = false;
         ++subnode_index;
       } else if (subnode_pron_pos >
                  node.subnodes[subnode_index].pron().size()) {
@@ -163,8 +171,13 @@ bool Match(const Token& token, int token_part_index, int token_pron_begin,
       }
     }
 
-    if (accent_matched && results != nullptr) {
-      (*results)[subnode_index].type = subnode_mora_pos;
+    if (accent_matched) {
+      if (!IsValidEncodedAccentLabel(subnode_phrase_start, subnode_mora_pos)) {
+        return false;
+      }
+      if (results != nullptr) {
+        (*results)[subnode_index].type = subnode_mora_pos;
+      }
     }
   }
 

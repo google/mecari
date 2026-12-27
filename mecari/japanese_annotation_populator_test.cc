@@ -1145,6 +1145,116 @@ TYPED_TEST_P(JapaneseAnnotationPopulatorTest,
   }
 }
 
+TYPED_TEST_P(JapaneseAnnotationPopulatorTest,
+             RejectsInvalidPronPartBoundsTest) {
+  using Lattice = TypeParam;
+
+  JapaneseDictionaryBuilder builder;
+  ABSL_ASSERT_OK(builder.Add("東京", "とーきょー"));
+  ABSL_ASSERT_OK(this->BuildDictionary(builder));
+
+  // Empty pron part in a multi-part constraint is rejected.
+  {
+    Lattice lattice;
+    AnnotatedSentence annotation;
+    Token& tok = *annotation.add_tokens();
+    tok.set_surface("東京");
+    tok.set_token_type(Token::COMPOUND);
+    tok.add_pron_parts()->set_pron("");
+    tok.add_pron_parts()->set_pron("あ");
+    EXPECT_EQ(
+        this->BuildAnnotationPopulator(&lattice, &annotation).Populate().code(),
+        absl::StatusCode::kInvalidArgument);
+  }
+
+  // Oversized (> uint16_t max) pron part is rejected.
+  {
+    Lattice lattice;
+    AnnotatedSentence annotation;
+    Token& tok = *annotation.add_tokens();
+    tok.set_surface("東京");
+    tok.set_token_type(Token::COMPOUND);
+    tok.add_pron_parts()->set_pron(std::string(65536, 'a'));
+    EXPECT_EQ(
+        this->BuildAnnotationPopulator(&lattice, &annotation).Populate().code(),
+        absl::StatusCode::kInvalidArgument);
+  }
+
+  // Out-of-range pitch-accent positions are rejected; max valid succeeds.
+  {
+    Lattice lattice;
+    AnnotatedSentence annotation;
+    Token& tok = *annotation.add_tokens();
+    tok.set_surface("東京");
+    tok.set_token_type(Token::COMPOUND);
+    auto* part = tok.add_pron_parts();
+    part->set_pron("あ");
+    part->mutable_accent()->set_begin_group(true);
+    part->mutable_accent()->set_type(127);
+    EXPECT_EQ(
+        this->BuildAnnotationPopulator(&lattice, &annotation).Populate().code(),
+        absl::StatusCode::kInvalidArgument);
+  }
+  {
+    Lattice lattice;
+    AnnotatedSentence annotation;
+    Token& tok = *annotation.add_tokens();
+    tok.set_surface("東京");
+    tok.set_token_type(Token::COMPOUND);
+    auto* part = tok.add_pron_parts();
+    part->set_pron("あ");
+    part->mutable_accent()->set_type(128);
+    EXPECT_EQ(
+        this->BuildAnnotationPopulator(&lattice, &annotation).Populate().code(),
+        absl::StatusCode::kInvalidArgument);
+  }
+  {
+    Lattice lattice;
+    AnnotatedSentence annotation;
+    Token& tok = *annotation.add_tokens();
+    tok.set_surface("東京");
+    tok.set_token_type(Token::COMPOUND);
+    auto* part = tok.add_pron_parts();
+    part->set_pron("あ");
+    part->mutable_accent()->set_type(127);
+    ABSL_EXPECT_OK(
+        this->BuildAnnotationPopulator(&lattice, &annotation).Populate());
+  }
+
+  // Matched constraints (TOKEN, COMPOUND, LITERAL) still reject empty parts
+  // in multi-part tokens and out-of-range accents before matching.
+  for (const Token::TokenType token_type :
+       {Token::TOKEN, Token::COMPOUND, Token::LITERAL}) {
+    {
+      Lattice lattice;
+      AnnotatedSentence annotation;
+      Token& tok = *annotation.add_tokens();
+      tok.set_surface("東京");
+      tok.set_token_type(token_type);
+      tok.add_pron_parts()->set_pron("");
+      tok.add_pron_parts()->set_pron("とーきょー");
+      EXPECT_EQ(this->BuildAnnotationPopulator(&lattice, &annotation)
+                    .Populate()
+                    .code(),
+                absl::StatusCode::kInvalidArgument);
+    }
+    {
+      Lattice lattice;
+      AnnotatedSentence annotation;
+      Token& tok = *annotation.add_tokens();
+      tok.set_surface("東京");
+      tok.set_token_type(token_type);
+      auto* part = tok.add_pron_parts();
+      part->set_pron("とーきょー");
+      part->mutable_accent()->set_type(128);
+      EXPECT_EQ(this->BuildAnnotationPopulator(&lattice, &annotation)
+                    .Populate()
+                    .code(),
+                absl::StatusCode::kInvalidArgument);
+    }
+  }
+}
+
 TEST(SentenceHasConstraintTest, Basic) {
   AnnotatedSentence s;
   EXPECT_TRUE(SentenceHasConstraint(s));
@@ -1193,7 +1303,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     MaybeInsertCompoundNodeValidEmptyPronBacktrackingTest,
     MaybeInsertCompoundNodeMatchesStarNodeMatchesEmptyPronTest,
     MaybeInsertCompoundNodeWithStarSuffixTest, MatchCompoundPreferTagsTest,
-    MatchCompoundPreferTagsLeadingWhitespaceTest);
+    MatchCompoundPreferTagsLeadingWhitespaceTest,
+    RejectsInvalidPronPartBoundsTest);
 
 INSTANTIATE_TYPED_TEST_SUITE_P(Mecab, JapaneseAnnotationPopulatorTest,
                                JapaneseLatticeMecab);

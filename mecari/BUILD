@@ -1243,6 +1243,7 @@ cc_library(
         "//mecari/fuzzy_pron:japanese_fuzzy_pron_match",
         "//mecari/lexicon:japanese_dictionary_tag",
         "//mecari/pitch_accent:accent_label",
+        "//mecari/pitch_accent:japanese_accent_label",
         "//mecari/semiotic:japanese_semiotic_type",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_map",

@@ -263,6 +263,15 @@ TEST(ParsePronWithInlineAccentsTest, Invalid_HasMultipleDownPitchPositions) {
               Not(IsOk()));
 }
 
+TEST(ParsePronWithInlineAccentsTest, Invalid_EmptyPronPart) {
+  for (const absl::string_view input : {"/", "/a", "/ 東京", "^/a"}) {
+    Token token;
+    EXPECT_THAT(ParsePronWithInlineAccents(input, token.mutable_pron_parts()),
+                Not(IsOk()))
+        << input;
+  }
+}
+
 TEST(ParsePronWithInlineAccentsTest, MultiplePartsWithSpellingOnLaterPart) {
   Token token;
   ABSL_ASSERT_OK(

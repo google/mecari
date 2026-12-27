@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +43,7 @@
 #include "mecari/lexicon/japanese_dictionary_tag.h"
 #include "mecari/path_constraint.h"
 #include "mecari/pitch_accent/accent_label.h"
+#include "mecari/pitch_accent/japanese_accent_label.h"
 #include "mecari/semiotic/japanese_semiotic_type.h"
 #include "mecari/span.h"
 #include "mecari/special_prons.h"
@@ -159,6 +161,7 @@ class JapaneseAnnotationPopulator {
   // score. When there are no matching nodes at the given span, inserts one
   // instead. Returns true if a new node has been inserted.
   absl::Status MaybeInsertConstraintNode(Span span, const Token& token) const {
+    ABSL_RETURN_IF_ERROR(ValidateTokenPronParts(token));
     NodeT* oracle_node = nullptr;
     const bool has_accent = TokenHasAccent(token);
     std::string pron = ConcatTokenProns(token);
@@ -235,6 +238,7 @@ class JapaneseAnnotationPopulator {
   // keeps the nodes that match the constraint.
   // If no nodes are found, insert the compound as one word just in case.
   absl::Status MaybeInsertCompoundNode(Span span, const Token& token) const {
+    ABSL_RETURN_IF_ERROR(ValidateTokenPronParts(token));
     std::string pron = ConcatTokenProns(token);
     if (pron.empty()) pron = std::string(kUnkPron);
     const bool token_has_accent = TokenHasAccent(token);
@@ -532,6 +536,7 @@ class JapaneseAnnotationPopulator {
   }
 
   absl::Status MaybeInsertLiteralNode(Span span, const Token& token) const {
+    ABSL_RETURN_IF_ERROR(ValidateTokenPronParts(token));
     bool found = false;
     for (auto& node : lattice_->each_begin_node_in(span.begin_ws, span.end)) {
       if (node.end() > span.end) continue;
@@ -542,6 +547,9 @@ class JapaneseAnnotationPopulator {
     if (!found) {
       // It's possible that no nodes exists, e.g. when the LITERAL tokens are
       // over-segmented (e.g. 1,000 as 3 literal tokens).
+      for (const auto& part : token.pron_parts()) {
+        ABSL_RETURN_IF_ERROR(ValidatePron(part.pron()));
+      }
       NodeT* unk_node = lattice_->Insert(span);
       unk_node->add_attribute(NodeT::UNK_NODE | NodeT::PARTIAL_NODE |
                               NodeT::LITERAL_NODE | NodeT::ANNOTATION_INSERTED);
@@ -554,6 +562,10 @@ class JapaneseAnnotationPopulator {
   }
 
   absl::Status InsertPasshtroughNode(Span span, const Token& token) const {
+    ABSL_RETURN_IF_ERROR(ValidateTokenPronParts(token));
+    for (const auto& part : token.pron_parts()) {
+      ABSL_RETURN_IF_ERROR(ValidatePron(part.pron()));
+    }
     for (auto& node : lattice_->each_begin_node_in(span.begin_ws, span.end)) {
       if (node.end() <= span.end) node.add_attribute(NodeT::INVALID_NODE);
     }
@@ -639,7 +651,46 @@ class JapaneseAnnotationPopulator {
     return 0;
   }
 
+  static absl::Status ValidatePron(absl::string_view pron) {
+    if (pron.empty()) {
+      return absl::InvalidArgumentError(
+          "Pronunciation part must be non-empty.");
+    }
+    if (pron.size() > std::numeric_limits<uint16_t>::max()) {
+      return absl::InvalidArgumentError(
+          "Pronunciation part exceeds maximum supported length.");
+    }
+    return absl::OkStatus();
+  }
+
+  static absl::Status ValidateTokenPronParts(const Token& token) {
+    const bool allow_empty_single_pron =
+        token.pron_parts_size() == 1 && token.pron_parts(0).pron().empty();
+    for (const auto& pron_part : token.pron_parts()) {
+      if (!allow_empty_single_pron) {
+        ABSL_RETURN_IF_ERROR(ValidatePron(pron_part.pron()));
+      }
+      if (pron_part.has_accent() &&
+          !IsValidEncodedAccentLabel(pron_part.accent().begin_group(),
+                                     pron_part.accent().type())) {
+        return absl::InvalidArgumentError(
+            "Pitch-accent position exceeds maximum supported value.");
+      }
+    }
+    return absl::OkStatus();
+  }
+
   absl::Status PopulateNodeFromToken(const Token& token, NodeT* node) const {
+    for (int i = 0; i < token.pron_parts_size(); ++i) {
+      const auto& pron_part = token.pron_parts(i);
+      ABSL_RETURN_IF_ERROR(ValidatePron(pron_part.pron()));
+      if (pron_part.has_accent() &&
+          !IsValidEncodedAccentLabel(pron_part.accent().begin_group(),
+                                     pron_part.accent().type())) {
+        return absl::InvalidArgumentError(
+            "Pitch-accent position exceeds maximum supported value.");
+      }
+    }
     node->subnodes.resize(token.pron_parts_size());
     for (int i = 0; i < token.pron_parts_size(); ++i) {
       const auto& pron_part = token.pron_parts(i);

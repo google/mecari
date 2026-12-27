@@ -353,6 +353,24 @@ absl::StatusOr<AnnotatedSentence> MapMcorpusConstraints(
           "An mcorpus constraint needs text. Annotate a word or punctuation "
           "instead of an empty or whitespace-only span.");
     }
+    for (const Token::PronPart& part : token.pron_parts()) {
+      if (part.pron().empty()) {
+        return absl::InvalidArgumentError(
+            "An mcorpus pronunciation part must be non-empty.");
+      }
+      if (part.pron().size() > std::numeric_limits<uint16_t>::max()) {
+        return absl::InvalidArgumentError(
+            "An mcorpus pronunciation part exceeds the maximum supported "
+            "length.");
+      }
+      if (part.has_accent() &&
+          !IsValidEncodedAccentLabel(part.accent().begin_group(),
+                                     part.accent().type())) {
+        return absl::InvalidArgumentError(
+            "An mcorpus pitch-accent position exceeds the maximum supported "
+            "value.");
+      }
+    }
     const bool has_preceding_space =
         previous_end != 0 && surface.front() == ' ';
     previous_end += surface.size();

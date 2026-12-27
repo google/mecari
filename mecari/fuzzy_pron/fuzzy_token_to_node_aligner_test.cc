@@ -669,6 +669,80 @@ TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, BoundaryMismatch) {
   EXPECT_EQ(NodeOracleAccentsDebugString(node), "ずらたんいぶらひもゔぃっち");
 }
 
+TYPED_TEST_P(FuzzyTokenToNodeAlignerTest, RejectsMergedAccentOutOfRange) {
+  using Node = TypeParam;
+
+  std::string moras_64;
+  moras_64.reserve(64 * 3);
+  for (int i = 0; i < 64; ++i) moras_64 += "あ";
+  std::string moras_63;
+  moras_63.reserve(63 * 3);
+  for (int i = 0; i < 63; ++i) moras_63 += "あ";
+
+  // 64 + 63 moras with phrase start reaches type 127 + begin_group (exceeds
+  // byte-encoded accent label range).
+  {
+    Token token;
+    auto* p0 = token.add_pron_parts();
+    p0->set_pron(moras_64);
+    p0->mutable_accent()->set_begin_group(true);
+    p0->mutable_accent()->set_type(0);
+    auto* p1 = token.add_pron_parts();
+    p1->set_pron(moras_63);
+    p1->mutable_accent()->set_type(63);
+    auto aligner = this->MakeAligner(token);
+    Node node("ア");
+    const std::string pron_127 = moras_64 + moras_63;
+    node.set_prons({{pron_127}});
+    const std::vector<std::pair<std::size_t, std::size_t>> alignments = {
+        {0, 0}, {pron_127.size(), pron_127.size()}};
+    EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignments, &node));
+    EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignments, &node));
+  }
+
+  // 64 + 63 moras without phrase start reaches type 127 (max encodable value).
+  {
+    Token token;
+    auto* p0 = token.add_pron_parts();
+    p0->set_pron(moras_64);
+    p0->mutable_accent()->set_type(0);
+    auto* p1 = token.add_pron_parts();
+    p1->set_pron(moras_63);
+    p1->mutable_accent()->set_type(63);
+    auto aligner = this->MakeAligner(token);
+    Node node("ア");
+    const std::string pron_127 = moras_64 + moras_63;
+    node.set_prons({{pron_127}});
+    const std::vector<std::pair<std::size_t, std::size_t>> alignments = {
+        {0, 0}, {pron_127.size(), pron_127.size()}};
+    EXPECT_TRUE(aligner.CanPopulateMatchedAccent(0, 0, alignments, &node));
+    EXPECT_TRUE(aligner.PopulateMatchedAccent(0, 0, alignments, &node));
+    const auto accent = node.subnodes[0].oracle_accent();
+    ASSERT_TRUE(accent.has_value());
+    EXPECT_FALSE(accent->phrase_start);
+    EXPECT_EQ(accent->type, 127);
+  }
+
+  // 64 + 64 moras without phrase start reaches type 128 (exceeds range).
+  {
+    Token token;
+    auto* p0 = token.add_pron_parts();
+    p0->set_pron(moras_64);
+    p0->mutable_accent()->set_type(0);
+    auto* p1 = token.add_pron_parts();
+    p1->set_pron(moras_64);
+    p1->mutable_accent()->set_type(64);
+    auto aligner = this->MakeAligner(token);
+    Node node("ア");
+    const std::string pron_128 = moras_64 + moras_64;
+    node.set_prons({{pron_128}});
+    const std::vector<std::pair<std::size_t, std::size_t>> alignments = {
+        {0, 0}, {pron_128.size(), pron_128.size()}};
+    EXPECT_FALSE(aligner.CanPopulateMatchedAccent(0, 0, alignments, &node));
+    EXPECT_FALSE(aligner.PopulateMatchedAccent(0, 0, alignments, &node));
+  }
+}
+
 REGISTER_TYPED_TEST_SUITE_P(
     FuzzyTokenToNodeAlignerTest, Basic, RejectsLossOfFlatAccent,
     RejectsExtendingAccentToUnlabeledMora, CoverageCanChangeBetweenSubnodes,
@@ -679,8 +753,8 @@ REGISTER_TYPED_TEST_SUITE_P(
     AllowsFlatContinuationInsideYoon, TokenPronPartLongerThanSubNode,
     FuzzyMatchSameLengthPronMultipleParts, FuzzyMatchSameMoraCountLongerPron,
     FuzzyMatchSameMoraCountShorterPron, FuzzyMatchFewerMora,
-    FuzzyMatchAccentShiftElongatedToSmall, FuzzyMatchMoreMora,
-    BoundaryMismatch);
+    FuzzyMatchAccentShiftElongatedToSmall, FuzzyMatchMoreMora, BoundaryMismatch,
+    RejectsMergedAccentOutOfRange);
 
 INSTANTIATE_TYPED_TEST_SUITE_P(MecabNode, FuzzyTokenToNodeAlignerTest,
                                JapaneseNodeMecab);
