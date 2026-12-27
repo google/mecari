@@ -15,6 +15,7 @@
 #ifndef MECARI_PRON_CONVERTER_PRON_ALIGNER_DATA_H_
 #define MECARI_PRON_CONVERTER_PRON_ALIGNER_DATA_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -87,9 +88,8 @@ class PronAlignerData {
   std::optional<uint16_t> GetCost(absl::string_view surface,
                                   absl::string_view pron) const {
     const uint64_t fp = Fingerprint(surface, pron);
-    const uint32_t idx = decoder_.LowerBound(fp);
-    if (idx < decoder_.size() && *decoder_.IteratorAt(idx) == fp)
-      return costs_->Get(idx);
+    const std::size_t idx = decoder_.Find(fp);
+    if (idx < decoder_.size()) return costs_->Get(static_cast<uint32_t>(idx));
     return std::nullopt;
   }
 
