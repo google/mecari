@@ -79,6 +79,10 @@ surface:拍	pron:ばく	category:ハ半濁	canonical_pron:はく
 surface:泊	pron:はく	category:フ半濁
 surface:泊	pron:ぱく	category:フ半濁	canonical_pron:はく
 
+# 波 as a counter for waves/channels (1波=いっぱ, 2波=には, 3波=さんぱ).
+surface:波	pron:は	category:ハ半濁
+surface:波	pron:ぱ	category:ハ半濁	canonical_pron:は
+
 # 品目 is an ordinary noun in UniDic (no sandhi category); use ヒ半濁 (not
 # DEFAULT_9, which would voice 3/1000/万/何 to びんもく) so ぴんもく stays a single
 # token alongside base ひんもく instead of splitting into 品 + 目.

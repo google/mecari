@@ -92,6 +92,9 @@ WWW
 思い出でる
 思い出でん
 
+# Run 6: Obsolete UniDic entry 業生 (ゴーショー/ゴッショー) hijacking 〜卒業生 (singleton L176608 deleted).
+業生
+
 # ==============================================================================
 # Excluded (surface, pron) pairs
 # ==============================================================================
@@ -174,3 +177,78 @@ NISA	えぬあいえすえー
 
 # Split across the middle dot ("ル・ルー" -> "ル" + "・" + "ルー").
 ル・ルー	るるー
+
+# Handled via ApplyNumberSuffix sandhi rules (1/3/6/8/10/100 + 編)
+# so ungeminated 第八編 -> だいはちぺん cannot bypass sandhi constraints.
+編	ぺん
+
+# Standalone rendaku entries leak onto clause-initial 暗い (e.g. 暗い洞窟 -> ぐらい);
+# compounds such as 仄暗い / 薄暗い / 小暗い / 後ろ暗い stay intact as whole entries.
+暗い	ぐらい
+暗	ぐら
+
+# Run 4: Spurious sokuon / archaic UniDic readings (気学:キガッ, 敵機:テキキ, 節間:セツカン)
+# and 床や (barbershop spelling hijacking 床(floor) + や(and)).
+床や
+気学	きがっ
+敵機	てきき
+節間	せつかん
+
+# Run 5: Standalone UniDic rendaku 飛脚:ビキャク (compounds like 早飛脚 are whole-word in Mozc;
+# singleton corpus has 飛脚:ひきゃく) and archaic 野店:ヤテン (hijacks 〜野店 store names).
+飛脚	びきゃく
+野店	やてん
+
+# Run 6: Archaic 総司:ソーズカサ/ソーツカサ (cost 10203 < ソージ 11281; singleton patched)
+# and 大鑑:オーカガミ (singleton L137502 already たいかん; 男色大鑑 aligns via 大+鑑).
+総司	そーずかさ
+総司	そうづかさ
+総司	そーづかさ
+総司	そーつかさ
+総司	そうつかさ
+大鑑	おーかがみ
+大鑑	おおかがみ
+
+# Run 7: Rare 痴:おろか (L158119) leaks onto 痴女性 -> おろかじょせー (0 hits in corpus/ and singletons; singleton L196707 is おこ).
+痴	おろか
+
+# Run 8 (P1): 這う:ホー (L618288 ウ音便; 0/6 singletons, 這々 intact) & 顕彰:アキラ (L10655; 0/6 singletons).
+這う	ほー
+這う	ほう
+顕彰	あきら
+
+# Run 9 (P1): くも膜/クモ膜/蜘蛛膜 ク促 くもまっ (0/6 singletons) & 弛緩:ちかん (L153526 patched in 3 full singletons).
+くも膜	くもまっ
+クモ膜	くもまっ
+蜘蛛膜	くもまっ
+弛緩	ちかん
+
+# Run 10 (P1): 舞ふ ウ音便, 慮り (paired w/ web/part09:633), よか 撥音便, st:しょーととん (paired w/ 6-singleton del).
+舞ふ	もー
+舞ふ	もふ
+舞ふ	もう
+慮り	おもんばかり
+よか	よかん
+st	しょーととん
+NTV	ねぬてぃーぶい
+ガ国	がこく
+ん〜	んー
+KV	きろぼると
+瀧川	たつかわ
+MV	めがぼると
+foundation	ふぁんでーしょん
+graduate	ぐらでゅえーと
+sur	すーる
+war	わー
+DHC	でぃーえーちしー
+HR	えーちあーる
+HBO	えーちびーおー
+HTM	えーちてぃーえむ
+htm	えーちてぃーえむ
+degree	でぐりー
+LES	れ
+lv	えるぶい
+UNPROFOR	ゆーえぬぴーあーるおーえふおーあーる
+品番	しなばん
+権化	ごんけ
+pa	ぱすかる
