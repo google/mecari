@@ -16,16 +16,23 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <utility>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
+#include "absl/types/span.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/string.h"
 #include "flatbuffers/vector.h"
@@ -33,21 +40,69 @@
 #include "marisa/trie.h"
 #include "mecari/japanese_pron_and_lex_accent.h"
 #include "mecari/semiotic/time_zone_data/time_zone_data.lite.fbs.h"
+#include "subako_nlp/hamlex/marisa_trie_map.h"
 
 namespace mecari {
 
 namespace {
 
-#ifdef __ANDROID__
-constexpr std::uintptr_t kRequiredTrieAlignment = 4;
-#else
-constexpr std::uintptr_t kRequiredTrieAlignment = 8;
-#endif
-
 // Implementation of `str->string_view()` for Abseil string views.
 absl::string_view FbStrView(const flatbuffers::String* str) {
   if (str == nullptr) return {};
   return absl::string_view(str->c_str(), str->size());
+}
+
+// Matches `LexicalAccentTypes::kMaxValue` in `base_japanese_node.h`.
+constexpr std::uint32_t kMaxLexicalAccent = 31;
+constexpr std::size_t kMaxSubNodeTextLen =
+    std::numeric_limits<std::uint16_t>::max();
+
+absl::Status ValidateTimeZoneEntry(const TimeZoneDataBufferEntry* entry,
+                                   absl::flat_hash_set<const void*>& seen) {
+  if (entry == nullptr) {
+    return absl::InvalidArgumentError(
+        "TimeZoneDataBuffer.time_zones contains null entry.");
+  }
+  if (!seen.insert(entry).second) return absl::OkStatus();
+  if (entry->verbalization() != nullptr &&
+      seen.insert(entry->verbalization()).second) {
+    for (const flatbuffers::String* part_str : *entry->verbalization()) {
+      if (part_str == nullptr) {
+        return absl::InvalidArgumentError(
+            "TimeZoneDataBufferEntry.verbalization contains null string.");
+      }
+      if (!seen.insert(part_str).second) continue;
+      const absl::string_view part = FbStrView(part_str);
+      if (part.size() > kMaxSubNodeTextLen) {
+        return absl::InvalidArgumentError(
+            "TimeZoneDataBufferEntry.verbalization exceeds maximum length.");
+      }
+      const auto underscore_pos = part.find('_');
+      if (underscore_pos != absl::string_view::npos) {
+        std::uint32_t lex_accent = 0;
+        if (underscore_pos == 0 ||
+            !absl::SimpleAtoi(part.substr(underscore_pos + 1), &lex_accent) ||
+            lex_accent > kMaxLexicalAccent) {
+          return absl::InvalidArgumentError(
+              "TimeZoneDataBufferEntry.verbalization has invalid accent.");
+        }
+      }
+    }
+  }
+  if (entry->spelling() != nullptr && seen.insert(entry->spelling()).second) {
+    for (const flatbuffers::String* spelling_str : *entry->spelling()) {
+      if (spelling_str == nullptr) {
+        return absl::InvalidArgumentError(
+            "TimeZoneDataBufferEntry.spelling contains null string.");
+      }
+      if (!seen.insert(spelling_str).second) continue;
+      if (spelling_str->size() > kMaxSubNodeTextLen) {
+        return absl::InvalidArgumentError(
+            "TimeZoneDataBufferEntry.spelling exceeds maximum length.");
+      }
+    }
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -62,18 +117,19 @@ absl::StatusOr<TimeZoneData> TimeZoneData::From(
     return absl::InvalidArgumentError(
         "TimeZoneDataBuffer is missing required fields.");
   }
-  if (reinterpret_cast<std::uintptr_t>(data->trie()->data()) %
-          kRequiredTrieAlignment !=
-      0) {
-    return absl::InvalidArgumentError(
-        "TimeZoneDataBuffer.trie is not properly aligned.");
-  }
-  TimeZoneData result(data);
-  if (data->time_zones()->size() < result.trie_->size()) {
+  ABSL_ASSIGN_OR_RETURN(marisa::Trie mapped_trie,
+                        subako_nlp::hamlex::MapMarisaTrie(absl::MakeSpan(
+                            data->trie()->data(), data->trie()->size())));
+  if (data->time_zones()->size() < mapped_trie.size()) {
     return absl::InvalidArgumentError(
         "TimeZoneDataBuffer.time_zones has fewer entries than trie.");
   }
-  return result;
+  absl::flat_hash_set<const void*> seen;
+  for (const TimeZoneDataBufferEntry* entry : *data->time_zones()) {
+    ABSL_RETURN_IF_ERROR(ValidateTimeZoneEntry(entry, seen));
+  }
+  auto trie_ptr = std::make_unique<marisa::Trie>(std::move(mapped_trie));
+  return TimeZoneData(data->time_zones(), trie_ptr.release());
 }
 
 TimeZoneData::TimeZoneData(const TimeZoneDataBuffer* data) {
@@ -114,7 +170,8 @@ absl::InlinedVector<PronAndLexAccent, 4> TimeZoneData::GetJapaneseVerbalization(
                                           static_cast<std::uint8_t>(lex_accent),
                                           spelling_part});
       } else {
-        LOG(DFATAL) << "Invalid accent in: " << part;
+        LOG(WARNING) << "Invalid accent in: "
+                     << absl::Utf8SafeCHexEscape(part.substr(0, 128));
       }
     }
   }
@@ -161,7 +218,7 @@ std::optional<TimeZoneData::Match> TimeZoneData::MatchPrefix(
 std::optional<TimeZoneData::Match> TimeZoneData::LongestSymbolPrefix(
     absl::string_view str) const {
   std::size_t max_len = 0;
-  std::uint32_t max_len_id;
+  std::uint32_t max_len_id = 0;
   {
     marisa::Agent agent;
     agent.set_query(str.data(), str.size());
@@ -172,7 +229,7 @@ std::optional<TimeZoneData::Match> TimeZoneData::LongestSymbolPrefix(
       }
     }
   }
-  if (max_len == 0) return std::nullopt;
+  if (max_len == 0 || max_len_id >= time_zones_->size()) return std::nullopt;
   return TimeZoneData::Match{"", str.substr(0, max_len),
                              time_zones_->Get(max_len_id)};
 }

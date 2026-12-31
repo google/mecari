@@ -41,10 +41,14 @@ namespace mecari {
 // lexicon.
 class JapanesePronunciationListData {
  public:
-  // Validates null/alignment/non-empty invariants and maps the trie and
-  // `ShrunkArray` index without scanning entries.
+  // Runs O(1) structural checks (null pointers, trie alignment and Marisa
+  // header/sections, non-empty trie, and `ShrunkArray` decode-key/header
+  // bounds) and maps the trie and `ShrunkArray` index without scanning entries.
+  // Call `Validate(num_spellings)` for full linear validation of untrusted
+  // inputs. `data` must outlive the returned object.
   //
-  // Complexity: O(1) time (maps Marisa trie metadata and binds `ShrunkArray`).
+  // Complexity: O(num_trie_levels) time (typically <= 5) for Marisa trie
+  // validation plus O(1) `ShrunkArray` header validation.
   static absl::StatusOr<JapanesePronunciationListData> From(
       const JapanesePronunciationListDataFb* data);
 
@@ -272,12 +276,12 @@ class JapanesePronunciationListData {
     return PronunciationsIteratorRange{GetEncoded(spelling_index)};
   }
 
-  // Validates that all spelling indices in `[0, num_spellings)` map to valid
-  // keys in the pronunciation trie.
+  // Validates `ShrunkArray` buffer/descriptor/lexicon-3 bounds and verifies
+  // that all spelling indices in `[0, num_spellings)` map to valid keys in the
+  // pronunciation trie.
   //
-  // Complexity: O(num_spellings) time, O(1) extra space (one `ShrunkArray`
-  // lookup per spelling).
-  absl::Status ValidateSpellingIndices(std::size_t num_spellings) const;
+  // Complexity: O(num_spellings) time, O(1) extra space.
+  absl::Status Validate(std::size_t num_spellings) const;
 
  private:
   std::string GetEncoded(uint32_t spelling_index) const;
@@ -285,11 +289,14 @@ class JapanesePronunciationListData {
                                  PronunciationPart& pron_part);
 
   explicit JapanesePronunciationListData(
+      const JapanesePronunciationListDataFb* data,
       subako_nlp::hamlex::Trie&& pronunciation_lists_trie,
       subako_nlp::hamlex::ShrunkArrayElementDecoder&& spelling_to_trie_index)
-      : pronunciation_lists_trie_(std::move(pronunciation_lists_trie)),
+      : data_(data),
+        pronunciation_lists_trie_(std::move(pronunciation_lists_trie)),
         spelling_to_trie_index_(std::move(spelling_to_trie_index)) {}
 
+  const JapanesePronunciationListDataFb* data_;
   subako_nlp::hamlex::Trie pronunciation_lists_trie_;
   subako_nlp::hamlex::ShrunkArrayElementDecoder spelling_to_trie_index_;
 };

@@ -104,6 +104,7 @@ cc_library(
         ":suffix_word_verbalizer_rules_cc_fbs",
         ":suffix_word_verbalizer_rules_matchers_cc_fbs",
         "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",

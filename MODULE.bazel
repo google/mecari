@@ -87,7 +87,7 @@ git_override(
 # WASM builds of portable gloop libraries used by the web demo.
 git_override(
     module_name = "gloop",
-    commit = "ecf1492b40015f1958f4cf2f66a25ed0c64ddc4b",
+    commit = "22bea88fbe1a557c0da05cbd032b3e9c1cec2d5f",
     patch_strip = 1,
     patches = [
         "//ci:gloop_emscripten.patch",
@@ -98,7 +98,7 @@ git_override(
 
 git_override(
     module_name = "subako_nlp",
-    commit = "56c1f956ba336cbff24255c93a65836b8e9fe93d",
+    commit = "44921e5e8d7a62875551f6dbada50edb667d1943",
     remote = "https://github.com/google/subako-nlp.git",
 )
 

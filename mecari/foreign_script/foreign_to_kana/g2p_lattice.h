@@ -16,6 +16,7 @@
 #define MECARI_FOREIGN_SCRIPT_FOREIGN_TO_KANA_G2P_LATTICE_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -26,6 +27,7 @@
 #include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
@@ -114,9 +116,10 @@ class DirectEdgeScorer {
         num_graphemes_(num_graphemes + 1) {}
 
   float operator()(const G2PNode& lnode, const G2PNode& rnode) const {
-    return ScoreEdge(
-        rnode, grapheme_edge_weights_[lnode.grapheme_trie_id * num_graphemes_ +
-                                      rnode.grapheme_trie_id]);
+    return ScoreEdge(rnode, grapheme_edge_weights_[static_cast<std::size_t>(
+                                                       lnode.grapheme_trie_id) *
+                                                       num_graphemes_ +
+                                                   rnode.grapheme_trie_id]);
   }
 
  private:
@@ -126,6 +129,10 @@ class DirectEdgeScorer {
 
 class EdgeScorer {
  public:
+  // Upper bound on vocabulary grapheme count accepted when materializing the
+  // dense `(num_graphemes + 1)^2` grapheme-edge weight matrix.
+  static constexpr uint32_t kMaxGraphemes = 4096;
+
   EdgeScorer(absl::Span<const subako_nlp::IndexedFloatFeature::IndexType>
                  grapheme_edge_feature_ids,
              absl::Span<const float> weight_vector, uint32_t num_graphemes)
@@ -135,8 +142,9 @@ class EdgeScorer {
 
   float operator()(const G2PNode& lnode, const G2PNode& rnode) const {
     const subako_nlp::IndexedFloatFeature::IndexType g_id =
-        grapheme_edge_feature_ids_[lnode.grapheme_trie_id * num_graphemes_ +
-                                   rnode.grapheme_trie_id];
+        grapheme_edge_feature_ids_
+            [static_cast<std::size_t>(lnode.grapheme_trie_id) * num_graphemes_ +
+             rnode.grapheme_trie_id];
     const float g_w = g_id != subako_nlp::IndexedFloatFeature::kInvalidIndex
                           ? weight_vector_[g_id]
                           : 0.0f;
@@ -147,14 +155,43 @@ class EdgeScorer {
       const subako_nlp::BaseFeatureIndexer& indexer, uint32_t num_graphemes,
       std::vector<subako_nlp::IndexedFloatFeature::IndexType>&
           edge_feature_ids) {
-    const uint32_t num_graphemes_effective = num_graphemes + 1;
+    CHECK_LE(num_graphemes, kMaxGraphemes);
+    const std::size_t num_graphemes_effective =
+        static_cast<std::size_t>(num_graphemes) + 1;
     edge_feature_ids.resize(num_graphemes_effective * num_graphemes_effective);
-    for (uint32_t g1 = 0; g1 < num_graphemes_effective; ++g1) {
-      for (uint32_t g2 = 0; g2 < num_graphemes_effective; ++g2) {
+    for (std::size_t g1 = 0; g1 < num_graphemes_effective; ++g1) {
+      for (std::size_t g2 = 0; g2 < num_graphemes_effective; ++g2) {
         edge_feature_ids[g1 * num_graphemes_effective + g2] =
-            GetGraphemeEdgeFeatureId(indexer, num_graphemes, g1, g2);
+            GetGraphemeEdgeFeatureId(indexer, num_graphemes,
+                                     static_cast<uint32_t>(g1),
+                                     static_cast<uint32_t>(g2));
       }
     }
+  }
+
+  static absl::StatusOr<std::vector<float>> PrecomputeGraphemeEdgeWeights(
+      const subako_nlp::FeatureIndexer& indexer, uint32_t num_graphemes) {
+    if (num_graphemes > kMaxGraphemes) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("ForeignToKana vocabulary has too many graphemes (",
+                       num_graphemes, " > ", kMaxGraphemes, ")"));
+    }
+    const std::size_t num_graphemes_effective =
+        static_cast<std::size_t>(num_graphemes) + 1;
+    std::vector<float> edge_weights(num_graphemes_effective *
+                                    num_graphemes_effective);
+    for (std::size_t g1 = 0; g1 < num_graphemes_effective; ++g1) {
+      for (std::size_t g2 = 0; g2 < num_graphemes_effective; ++g2) {
+        const auto id = GetGraphemeEdgeFeatureId(indexer, num_graphemes,
+                                                 static_cast<uint32_t>(g1),
+                                                 static_cast<uint32_t>(g2));
+        edge_weights[g1 * num_graphemes_effective + g2] =
+            id != subako_nlp::IndexedFloatFeature::kInvalidIndex
+                ? indexer.GetWeight(id)
+                : 0.0f;
+      }
+    }
+    return edge_weights;
   }
 
  private:

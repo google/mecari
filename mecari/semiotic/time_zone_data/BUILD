@@ -67,13 +67,17 @@ cc_library(
     deps = [
         ":time_zone_data_cc_fbs",
         "//mecari:japanese_pron_and_lex_accent",
+        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
         "@flatbuffers",
         "@marisa-trie//:marisa-trie",
+        "@subako_nlp//subako_nlp/hamlex:marisa_trie_map",
     ],
 )
 
@@ -109,5 +113,6 @@ cc_test(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@flatbuffers",
+        "@subako_nlp//subako_nlp/hamlex/builder:trie_builder",
     ],
 )

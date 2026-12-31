@@ -14,7 +14,6 @@
 
 #include "mecari/foreign_script/foreign_to_kana/foreign_to_kana_viz.h"
 
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -53,9 +52,7 @@ flatbuffers::DetachedBuffer BuildTestModelBuffer() {
   auto fi_offset_or = mutable_fi.Save(fi_fbb);
   QCHECK(fi_offset_or.ok()) << fi_offset_or.status();
   fi_fbb.Finish(*fi_offset_or);
-  auto fi_nested = fbb.CreateVector(
-      reinterpret_cast<const uint8_t*>(fi_fbb.GetBufferPointer()),
-      fi_fbb.GetSize());
+  auto fi_nested = subako_nlp::CreateVectorFromFlatBufferBuilder(fi_fbb, &fbb);
 
   absl::flat_hash_map<std::string,
                       absl::flat_hash_set<std::pair<std::string, float>>>

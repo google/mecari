@@ -15,7 +15,10 @@
 #include "mecari/japanese_lattice_populator_resources.h"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,8 +26,10 @@
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "flatbuffers/base.h"
 #include "flatbuffers/buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
+#include "flatbuffers/vector.h"
 #include "gloop/util/task/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -32,16 +37,27 @@
 #include "mecari/counter_suffix/suffix_word_map.lite.fbs.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer.lite.fbs.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer_rules.lite.fbs.h"
+#include "mecari/japanese_analyzer_linear_pron_only_resources.h"
+#include "mecari/japanese_analyzer_linear_resources.h"
+#include "mecari/japanese_feature_extractor.lite.fbs.h"
+#include "mecari/japanese_feature_extractor_config.lite.fbs.h"
 #include "mecari/japanese_lattice_populator.lite.fbs.h"
+#include "mecari/japanese_model_linear.lite.fbs.h"
+#include "mecari/japanese_model_linear_pron_only.lite.fbs.h"
 #include "mecari/lexicon/builder/japanese_lexicon_builder.h"
 #include "mecari/lexicon/japanese_lexicon.h"
 #include "mecari/lexicon/japanese_lexicon_data.lite.fbs.h"
+#include "mecari/pitch_accent/japanese_accent_feature_extractor.lite.fbs.h"
+#include "mecari/pitch_accent/japanese_accent_feature_extractor_config.lite.fbs.h"
 #include "mecari/pron_type.h"
 #include "mecari/semiotic/japanese_monetary_data/japanese_monetary_data.lite.fbs.h"
 #include "mecari/semiotic/time_zone_data/time_zone_data.lite.fbs.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
 #include "subako_nlp/flatbuffers/flatbuffers_build.h"
 #include "subako_nlp/hamlex/builder/trie_builder.h"
+#include "subako_nlp/hamlex/entry_list_trie.lite.fbs.h"
+#include "subako_nlp/structured_perceptron/feature_indexer.lite.fbs.h"
+#include "subako_nlp/structured_perceptron/feature_indexer_build.h"
 
 namespace mecari {
 namespace {
@@ -161,8 +177,8 @@ TEST(OwnedJapaneseLatticePopulatorResourcesTest,
       fbb.GetBufferPointer());
   ABSL_ASSERT_OK_AND_ASSIGN(
       const OwnedJapaneseLatticePopulatorResources owned,
-      OwnedJapaneseLatticePopulatorResources::Build(
-          root, {}, HamlexJapaneseLexicon::ValidationMode::kFull));
+      OwnedJapaneseLatticePopulatorResources::Build(root));
+  ABSL_EXPECT_OK(owned.Validate());
   const JapaneseLatticePopulatorResources res = owned.AsResources();
   EXPECT_NE(res.monetary_data, nullptr);
   EXPECT_NE(res.time_zone_data, nullptr);
@@ -394,6 +410,25 @@ TEST(OwnedJapaneseLatticePopulatorResourcesTest,
     EXPECT_THAT(OwnedJapaneseLatticePopulatorResources::Build(root),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
+
+  // Oversized time_zone_data (>= 256 KiB) is rejected by the nested verifier.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto nested_dict =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(dict_fbb, &fbb);
+    const auto nested_swv =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(swv_fbb, &fbb);
+    const auto oversized_tz =
+        fbb.CreateVector(std::vector<uint8_t>(256u << 10, 0));
+    fbb.Finish(CreateJapaneseLatticePopulatorData(
+        fbb, nested_swv, /*monetary_data=*/0, oversized_tz, nested_dict));
+    const auto* root = flatbuffers::GetRoot<JapaneseLatticePopulatorData>(
+        fbb.GetBufferPointer());
+    EXPECT_THAT(
+        OwnedJapaneseLatticePopulatorResources::Build(root),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 testing::HasSubstr("invalid time_zone_data FlatBuffer size")));
+  }
 }
 
 TEST(OwnedJapaneseLatticePopulatorResourcesTest,
@@ -624,6 +659,368 @@ TEST(OwnedJapaneseLatticePopulatorResourcesTest,
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 #endif
+}
+
+TEST(OwnedJapaneseAnalyzerLinearResourcesTest, RejectsInvalidRootBuffers) {
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearResources::Build(nullptr),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+                  std::unique_ptr<std::string>(nullptr)),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(nullptr, 0),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+                  std::make_unique<std::string>("short")),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  // Valid file identifier with corrupt FlatBuffer payload is rejected.
+  {
+    alignas(flatbuffers::uoffset_t) std::array<char, 16> bad_buf{};
+    const char* id =
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier();
+    std::copy(id, id + 4, bad_buf.begin() + 4);
+    bad_buf[0] = '\xFF';
+    EXPECT_THAT(
+        OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(bad_buf.data(),
+                                                            bad_buf.size()),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 testing::HasSubstr("Invalid JapaneseAnalyzerWithLinearNode")));
+  }
+
+  // Same checks for pron-only resources.
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearPronOnlyResources::Build(nullptr),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+                  std::unique_ptr<std::string>(nullptr)),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  {
+    alignas(flatbuffers::uoffset_t) std::array<char, 16> bad_buf{};
+    const char* id = JapaneseAnalyzerWithLinearNodeScorerDataIdentifier();
+    std::copy(id, id + 4, bad_buf.begin() + 4);
+    bad_buf[0] = '\xFF';
+    EXPECT_THAT(
+        OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+            bad_buf.data(), bad_buf.size()),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 testing::HasSubstr("Invalid JapaneseAnalyzerWithLinearNode")));
+  }
+}
+
+TEST(OwnedJapaneseLatticePopulatorResourcesTest,
+     ValidateRejectsNullDictionary) {
+  const flatbuffers::FlatBufferBuilder dict_fbb = BuildValidDictionary();
+  const flatbuffers::FlatBufferBuilder swv_fbb =
+      BuildValidSuffixWordVerbalizer();
+
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto nested_dict =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(dict_fbb, &fbb);
+  const auto nested_swv =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(swv_fbb, &fbb);
+  fbb.Finish(CreateJapaneseLatticePopulatorData(
+      fbb, nested_swv, /*monetary_data=*/0, /*time_zone_data=*/0, nested_dict));
+
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      OwnedJapaneseLatticePopulatorResources owned,
+      OwnedJapaneseLatticePopulatorResources::Build(
+          flatbuffers::GetRoot<JapaneseLatticePopulatorData>(
+              fbb.GetBufferPointer())));
+  owned.set_dictionary(nullptr);
+  EXPECT_THAT(owned.Validate(), StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST(OwnedJapaneseAnalyzerLinearResourcesTest,
+     ValidateRejectsCorruptedNodeScorerKeys) {
+  const flatbuffers::FlatBufferBuilder dict_fbb = BuildValidDictionary();
+  const flatbuffers::FlatBufferBuilder swv_fbb =
+      BuildValidSuffixWordVerbalizer();
+  flatbuffers::FlatBufferBuilder lp_fbb;
+  const auto nested_dict =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(dict_fbb, &lp_fbb);
+  const auto nested_swv =
+      subako_nlp::CreateVectorFromFlatBufferBuilder(swv_fbb, &lp_fbb);
+  lp_fbb.Finish(CreateJapaneseLatticePopulatorData(
+      lp_fbb, nested_swv, /*monetary_data=*/0, /*time_zone_data=*/0,
+      nested_dict));
+
+  std::vector<std::uint32_t> keys;
+  std::vector<float> weights;
+  for (std::uint32_t i = 0; i < 400; ++i) {
+    keys.push_back(i * 17 + 1);
+    weights.push_back(1.0f);
+  }
+  flatbuffers::FlatBufferBuilder valid_fi_fbb;
+  const auto valid_keys_off =
+      subako_nlp::BuildFeatureKeysData(keys, valid_fi_fbb);
+  const auto valid_weights_off =
+      subako_nlp::CreateFeatureWeightsFloats(valid_fi_fbb,
+                                             valid_fi_fbb.CreateVector(weights))
+          .Union();
+  valid_fi_fbb.Finish(subako_nlp::CreateFeatureIndexerData(
+      valid_fi_fbb, valid_keys_off,
+      subako_nlp::FeatureWeightsData::FeatureWeightsFloats, valid_weights_off,
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32));
+  const auto* valid_fi = flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
+      valid_fi_fbb.GetBufferPointer());
+  std::vector<std::uint8_t> corrupted_keys(valid_fi->keys()->begin(),
+                                           valid_fi->keys()->end());
+  for (std::size_t i = 10; i < corrupted_keys.size(); ++i) {
+    corrupted_keys[i] = 0;
+  }
+
+  flatbuffers::FlatBufferBuilder node_fbb;
+  const auto bad_fi_off = subako_nlp::CreateFeatureIndexerData(
+      node_fbb, node_fbb.CreateVector(corrupted_keys),
+      subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+      subako_nlp::CreateFeatureWeightsFloats(node_fbb,
+                                             node_fbb.CreateVector(weights))
+          .Union(),
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32);
+  const auto node_cfg_off = CreateJapaneseFeatureExtractorConfig(
+      node_fbb, /*left_context_width=*/2, /*salient_dash_tokens_trie=*/0,
+      /*version=*/3);
+  node_fbb.Finish(
+      CreateJapaneseFeatureExtractorData(node_fbb, node_cfg_off, bad_fi_off));
+
+  flatbuffers::FlatBufferBuilder accent_fbb;
+  const auto ok_accent_fi_off = subako_nlp::CreateFeatureIndexerData(
+      accent_fbb, subako_nlp::BuildFeatureKeysData(keys, accent_fbb),
+      subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+      subako_nlp::CreateFeatureWeightsFloats(accent_fbb,
+                                             accent_fbb.CreateVector(weights))
+          .Union(),
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32);
+  const auto accent_cfg_off =
+      CreateJapaneseAccentFeatureExtractorConfig(accent_fbb, /*version=*/2);
+  accent_fbb.Finish(CreateJapaneseAccentFeatureExtractorData(
+      accent_fbb, accent_cfg_off, ok_accent_fi_off));
+
+  // Full analyzer resources: BuildFromRoot succeeds (O(1)), Validate() fails.
+  {
+    flatbuffers::FlatBufferBuilder model_fbb;
+    const auto lp_vec =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(lp_fbb, &model_fbb);
+    const auto node_vec =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(node_fbb, &model_fbb);
+    const auto accent_vec =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(accent_fbb, &model_fbb);
+    model_fbb.Finish(
+        CreateJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+            model_fbb, lp_vec, node_vec, accent_vec),
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearResources res,
+        OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+            model_fbb.GetBufferPointer(), model_fbb.GetSize()));
+    EXPECT_THAT(res.Validate(), StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Pron-only analyzer resources: BuildFromRoot succeeds (O(1)), Validate()
+  // fails.
+  {
+    flatbuffers::FlatBufferBuilder model_fbb;
+    const auto lp_vec =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(lp_fbb, &model_fbb);
+    const auto node_vec =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(node_fbb, &model_fbb);
+    model_fbb.Finish(CreateJapaneseAnalyzerWithLinearNodeScorerData(
+                         model_fbb, lp_vec, node_vec),
+                     JapaneseAnalyzerWithLinearNodeScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearPronOnlyResources res,
+        OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+            model_fbb.GetBufferPointer(), model_fbb.GetSize()));
+    EXPECT_THAT(res.Validate(), StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+}
+
+TEST(OwnedJapaneseAnalyzerLinearResourcesTest,
+     ValidateSucceedsAndPropagatesDictAndV1AccentFailures) {
+  auto make_lp_fbb = [](const flatbuffers::FlatBufferBuilder& dict_fbb) {
+    const flatbuffers::FlatBufferBuilder swv_fbb =
+        BuildValidSuffixWordVerbalizer();
+    flatbuffers::FlatBufferBuilder lp_fbb;
+    const auto nested_dict =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(dict_fbb, &lp_fbb);
+    const auto nested_swv =
+        subako_nlp::CreateVectorFromFlatBufferBuilder(swv_fbb, &lp_fbb);
+    lp_fbb.Finish(CreateJapaneseLatticePopulatorData(
+        lp_fbb, nested_swv, /*monetary_data=*/0, /*time_zone_data=*/0,
+        nested_dict));
+    return lp_fbb;
+  };
+
+  std::vector<std::uint32_t> keys;
+  std::vector<float> weights;
+  for (std::uint32_t i = 0; i < 400; ++i) {
+    keys.push_back(i * 17 + 1);
+    weights.push_back(1.0f);
+  }
+  flatbuffers::FlatBufferBuilder valid_fi_fbb;
+  valid_fi_fbb.Finish(subako_nlp::CreateFeatureIndexerData(
+      valid_fi_fbb, subako_nlp::BuildFeatureKeysData(keys, valid_fi_fbb),
+      subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+      subako_nlp::CreateFeatureWeightsFloats(valid_fi_fbb,
+                                             valid_fi_fbb.CreateVector(weights))
+          .Union(),
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32));
+  const auto* valid_fi = flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
+      valid_fi_fbb.GetBufferPointer());
+  const std::vector<std::uint8_t> valid_keys(valid_fi->keys()->begin(),
+                                             valid_fi->keys()->end());
+  std::vector<std::uint8_t> corrupted_keys = valid_keys;
+  for (std::size_t i = 10; i < corrupted_keys.size(); ++i) {
+    corrupted_keys[i] = 0;
+  }
+
+  flatbuffers::FlatBufferBuilder ok_node_fbb;
+  ok_node_fbb.Finish(CreateJapaneseFeatureExtractorData(
+      ok_node_fbb,
+      CreateJapaneseFeatureExtractorConfig(
+          ok_node_fbb, /*left_context_width=*/2, /*salient_dash_tokens_trie=*/0,
+          /*version=*/3),
+      subako_nlp::CreateFeatureIndexerData(
+          ok_node_fbb, ok_node_fbb.CreateVector(valid_keys),
+          subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+          subako_nlp::CreateFeatureWeightsFloats(
+              ok_node_fbb, ok_node_fbb.CreateVector(weights))
+              .Union(),
+          subako_nlp::FeatureIndexerHashFunction::XXHASH32)));
+
+  auto make_accent_fbb = [&](std::uint32_t version,
+                             const std::vector<std::uint8_t>& key_bytes) {
+    flatbuffers::FlatBufferBuilder accent_fbb;
+    accent_fbb.Finish(CreateJapaneseAccentFeatureExtractorData(
+        accent_fbb,
+        CreateJapaneseAccentFeatureExtractorConfig(accent_fbb, version),
+        subako_nlp::CreateFeatureIndexerData(
+            accent_fbb, accent_fbb.CreateVector(key_bytes),
+            subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+            subako_nlp::CreateFeatureWeightsFloats(
+                accent_fbb, accent_fbb.CreateVector(weights))
+                .Union(),
+            subako_nlp::FeatureIndexerHashFunction::XXHASH32)));
+    return accent_fbb;
+  };
+
+  const flatbuffers::FlatBufferBuilder ok_lp_fbb =
+      make_lp_fbb(BuildValidDictionary());
+  const flatbuffers::FlatBufferBuilder ok_accent_fbb =
+      make_accent_fbb(/*version=*/2, valid_keys);
+
+  // Valid full and pron-only models pass Validate().
+  {
+    flatbuffers::FlatBufferBuilder model_fbb;
+    model_fbb.Finish(
+        CreateJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+            model_fbb,
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_lp_fbb,
+                                                          &model_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_node_fbb,
+                                                          &model_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_accent_fbb,
+                                                          &model_fbb)),
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearResources res,
+        OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+            model_fbb.GetBufferPointer(), model_fbb.GetSize()));
+    ABSL_EXPECT_OK(res.Validate());
+  }
+  {
+    flatbuffers::FlatBufferBuilder model_fbb;
+    model_fbb.Finish(CreateJapaneseAnalyzerWithLinearNodeScorerData(
+                         model_fbb,
+                         subako_nlp::CreateVectorFromFlatBufferBuilder(
+                             ok_lp_fbb, &model_fbb),
+                         subako_nlp::CreateVectorFromFlatBufferBuilder(
+                             ok_node_fbb, &model_fbb)),
+                     JapaneseAnalyzerWithLinearNodeScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearPronOnlyResources res,
+        OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+            model_fbb.GetBufferPointer(), model_fbb.GetSize()));
+    ABSL_EXPECT_OK(res.Validate());
+  }
+
+  // Corrupted dictionary payload passes O(1) BuildFromRoot() and fails
+  // Validate() on both full and pron-only models.
+  {
+    TextDictionary dict;
+    Token& entry = *dict.add_entries();
+    entry.set_surface("日");
+    entry.add_pron_parts()->set_pron("にち");
+    entry.add_tags(Token::TAG_VERBATIM);
+    flatbuffers::FlatBufferBuilder bad_dict_fbb;
+    bad_dict_fbb.Finish(CompileJapaneseLexicon(bad_dict_fbb, dict).value());
+    const auto* bad_dict_root =
+        flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
+            bad_dict_fbb.GetBufferPointer());
+    const auto* entry_data =
+        bad_dict_root->entry_list_trie()->entry_list_data();
+    ASSERT_NE(entry_data, nullptr);
+    ASSERT_GT(entry_data->size(), 0u);
+    const std::size_t entry_data_offset =
+        entry_data->data() - bad_dict_fbb.GetBufferPointer();
+    bad_dict_fbb.GetBufferPointer()[entry_data_offset] = 0x7F;
+    const flatbuffers::FlatBufferBuilder bad_lp_fbb = make_lp_fbb(bad_dict_fbb);
+
+    flatbuffers::FlatBufferBuilder full_fbb;
+    full_fbb.Finish(
+        CreateJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+            full_fbb,
+            subako_nlp::CreateVectorFromFlatBufferBuilder(bad_lp_fbb,
+                                                          &full_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_node_fbb,
+                                                          &full_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_accent_fbb,
+                                                          &full_fbb)),
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearResources full_res,
+        OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+            full_fbb.GetBufferPointer(), full_fbb.GetSize()));
+    EXPECT_THAT(full_res.Validate(),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+
+    flatbuffers::FlatBufferBuilder pron_fbb;
+    pron_fbb.Finish(CreateJapaneseAnalyzerWithLinearNodeScorerData(
+                        pron_fbb,
+                        subako_nlp::CreateVectorFromFlatBufferBuilder(
+                            bad_lp_fbb, &pron_fbb),
+                        subako_nlp::CreateVectorFromFlatBufferBuilder(
+                            ok_node_fbb, &pron_fbb)),
+                    JapaneseAnalyzerWithLinearNodeScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearPronOnlyResources pron_res,
+        OwnedJapaneseAnalyzerLinearPronOnlyResources::BuildFromRoot(
+            pron_fbb.GetBufferPointer(), pron_fbb.GetSize()));
+    EXPECT_THAT(pron_res.Validate(),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Version-1 accent scorer with corrupted keys skips eager edge-weight cache
+  // building in BuildFromRoot(), so Validate() must catch it.
+  {
+    const flatbuffers::FlatBufferBuilder bad_v1_accent_fbb =
+        make_accent_fbb(/*version=*/1, corrupted_keys);
+    flatbuffers::FlatBufferBuilder model_fbb;
+    model_fbb.Finish(
+        CreateJapaneseAnalyzerWithLinearNodeAndAccentScorerData(
+            model_fbb,
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_lp_fbb,
+                                                          &model_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(ok_node_fbb,
+                                                          &model_fbb),
+            subako_nlp::CreateVectorFromFlatBufferBuilder(bad_v1_accent_fbb,
+                                                          &model_fbb)),
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const OwnedJapaneseAnalyzerLinearResources res,
+        OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+            model_fbb.GetBufferPointer(), model_fbb.GetSize()));
+    EXPECT_THAT(res.Validate(), StatusIs(absl::StatusCode::kInvalidArgument));
+  }
 }
 
 }  // namespace

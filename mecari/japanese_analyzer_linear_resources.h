@@ -15,6 +15,7 @@
 #ifndef MECARI_JAPANESE_ANALYZER_LINEAR_RESOURCES_H_
 #define MECARI_JAPANESE_ANALYZER_LINEAR_RESOURCES_H_
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,13 +23,14 @@
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/escaping.h"
-#include "absl/strings/str_cat.h"
-#include "flatbuffers/flatbuffers.h"
+#include "mecari/flatbuffer_validation.h"
 #include "mecari/japanese_feature_extractor.h"
+#include "mecari/japanese_feature_extractor.lite.fbs.h"
+#include "mecari/japanese_lattice_populator.lite.fbs.h"
 #include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_model_linear.lite.fbs.h"
 #include "mecari/pitch_accent/japanese_accent_feature_extractor.h"
+#include "mecari/pitch_accent/japanese_accent_feature_extractor.lite.fbs.h"
 
 namespace mecari {
 
@@ -37,16 +39,32 @@ namespace mecari {
 struct OwnedJapaneseAnalyzerLinearResources {
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearResources> BuildFromRoot(
       std::unique_ptr<std::string> data_buf) {
-    if (data_buf->size() < 4)
-      return absl::InvalidArgumentError("buffer too small");
+    if (data_buf == nullptr) {
+      return absl::InvalidArgumentError("buffer is null");
+    }
+    ABSL_RETURN_IF_ERROR(VerifyRootBuffer(data_buf->data(), data_buf->size()));
     const auto* data = data_buf->data();
-    ABSL_RETURN_IF_ERROR(CheckIdentifier(data));
     return Build(GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(data),
                  std::move(data_buf));
   }
 
+  // Builds resources from a non-owning buffer of `size` bytes (e.g. a
+  // memory-mapped file), verifying the outer FlatBuffer envelope and file
+  // identifier before accessing nested tables. `buffer` must outlive the
+  // returned resources.
+  static absl::StatusOr<OwnedJapaneseAnalyzerLinearResources> BuildFromRoot(
+      const void* buffer, std::size_t size) {
+    ABSL_RETURN_IF_ERROR(VerifyRootBuffer(buffer, size));
+    return Build(GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(buffer));
+  }
+
+  // Prefer the sized `BuildFromRoot(buffer, size)` overload for untrusted
+  // buffers so the outer FlatBuffer envelope can be verified.
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearResources> BuildFromRoot(
       const void* buffer) {
+    if (buffer == nullptr) {
+      return absl::InvalidArgumentError("buffer is null");
+    }
     ABSL_RETURN_IF_ERROR(CheckIdentifier(buffer));
     return Build(GetJapaneseAnalyzerWithLinearNodeAndAccentScorerData(buffer));
   }
@@ -54,6 +72,23 @@ struct OwnedJapaneseAnalyzerLinearResources {
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearResources> Build(
       const JapaneseAnalyzerWithLinearNodeAndAccentScorerData* data,
       std::unique_ptr<std::string> data_buf = {}) {
+    if (data == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseAnalyzerWithLinearNodeAndAccentScorerData is null.");
+    }
+    ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<JapaneseLatticePopulatorData>(
+        data->lattice_populator(),
+        "JapaneseAnalyzerWithLinearNodeAndAccentScorerData",
+        "lattice_populator", /*max_tables=*/64));
+    ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<JapaneseFeatureExtractorData>(
+        data->node_scorer(),
+        "JapaneseAnalyzerWithLinearNodeAndAccentScorerData", "node_scorer",
+        /*max_tables=*/64));
+    ABSL_RETURN_IF_ERROR(
+        VerifyNestedFlatBuffer<JapaneseAccentFeatureExtractorData>(
+            data->accent_scorer(),
+            "JapaneseAnalyzerWithLinearNodeAndAccentScorerData",
+            "accent_scorer", /*max_tables=*/64));
     ABSL_ASSIGN_OR_RETURN(auto lattice_populator_resources,
                           OwnedJapaneseLatticePopulatorResources::Build(
                               data->lattice_populator_nested_root()));
@@ -69,18 +104,24 @@ struct OwnedJapaneseAnalyzerLinearResources {
   }
 
   static absl::Status CheckIdentifier(const void* buffer) {
-    const char* expected =
-        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier();
-    const absl::string_view actual = absl::string_view(
-        flatbuffers::GetBufferIdentifier(buffer),
-        flatbuffers::FlatBufferBuilder::kFileIdentifierLength);
-    if (actual != expected) {
-      return absl::InvalidArgumentError(absl::StrCat(
-          "Invalid identifier for "
-          "JapaneseAnalyzerWithLinearNodeAndAccentScorerData: expected ",
-          expected, ", got ", absl::CHexEscape(actual)));
-    }
-    return absl::OkStatus();
+    return CheckFlatBufferIdentifier(
+        buffer, JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier(),
+        "JapaneseAnalyzerWithLinearNodeAndAccentScorerData");
+  }
+
+  // Runs full linear payload validation on the loaded model resources not
+  // already validated during construction (dictionary, node scorer, and v1
+  // accent scorer Elias-Fano keys). Outer FlatBuffer framing is verified by the
+  // sized `BuildFromRoot()` overloads, not here. Does not verify internal
+  // Marisa trie bitvectors or trie caches; adversarially crafted models still
+  // require authenticity checks or sandboxing.
+  //
+  // Complexity: linear in remaining dictionary and scorer key payload bytes and
+  // spelling count, O(1) extra space.
+  absl::Status Validate() const {
+    ABSL_RETURN_IF_ERROR(lattice_populator_resources.Validate());
+    ABSL_RETURN_IF_ERROR(feature_extractor.Validate());
+    return accent_feature_extractor.Validate();
   }
 
   std::unique_ptr<std::string> data_buf;
@@ -88,6 +129,16 @@ struct OwnedJapaneseAnalyzerLinearResources {
   OwnedJapaneseLatticePopulatorResources lattice_populator_resources;
   JapaneseFeatureExtractor feature_extractor;
   JapaneseAccentFeatureExtractor accent_feature_extractor;
+
+ private:
+  static absl::Status VerifyRootBuffer(const void* buffer, std::size_t size) {
+    return VerifyRootFlatBuffer<
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerData>(
+        buffer, size,
+        JapaneseAnalyzerWithLinearNodeAndAccentScorerDataIdentifier(),
+        "JapaneseAnalyzerWithLinearNodeAndAccentScorerData",
+        /*max_tables=*/64);
+  }
 };
 
 }  // namespace mecari

@@ -45,11 +45,16 @@ class JapaneseMonetaryData {
     CurrencyUnitCountryVerbalizationType verbalization_type;
   };
 
-  // Validates required fields, trie alignment, vector lengths against trie key
-  // counts, and all `currency_info_index` values against `currencies()`.
+  // Validates required fields, trie alignment and Marisa structure, vector
+  // lengths against trie key counts, all `currency_info_index` values against
+  // `currencies()`, and each currency's ISO code and optional pronunciation
+  // strings (lengths and accent suffixes). Note that `MapMarisaTrie` does not
+  // validate internal Marisa rank tables or bitvectors; lookups bounds-check
+  // returned IDs against `symbols()` and `reverse_symbols()`.
   //
-  // Complexity: O(symbols->size() + reverse_symbols->size()) time, O(1) extra
-  // space (maps both Marisa tries and scans both symbol vectors once).
+  // Complexity: O(symbols->size() + reverse_symbols->size() +
+  // currencies->size() + unique pronunciation string bytes) time, O(unique
+  // currencies + strings) extra space for pointer memoization.
   static absl::StatusOr<JapaneseMonetaryData> From(
       const JapaneseMonetaryDataBuffer* data);
 
@@ -83,6 +88,14 @@ class JapaneseMonetaryData {
       absl::string_view str) const;
 
  private:
+  JapaneseMonetaryData(const JapaneseMonetaryDataBuffer* data,
+                       marisa::Trie* symbols_trie,
+                       marisa::Trie* reverse_symbols_trie)
+      : data_(data),
+        max_symbol_len_(data != nullptr ? data->max_symbol_len() : 0),
+        symbols_trie_(symbols_trie),
+        reverse_symbols_trie_(reverse_symbols_trie) {}
+
   const JapaneseMonetaryDataBuffer* data_ = nullptr;
   const std::size_t max_symbol_len_ = 0;
 

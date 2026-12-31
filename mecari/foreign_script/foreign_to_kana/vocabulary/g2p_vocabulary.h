@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "gloop/util/gtl/extend/debug_printing.h"
@@ -37,7 +37,17 @@ class G2PVocabulary {
  public:
   // Creates a G2PVocabulary from a loaded FlatBuffer.
   // `fb` must outlive the G2PVocabulary instance.
+  //
+  // Complexity: O(1) in vocabulary size; call `Validate()` for full linear
+  // validation of untrusted payloads.
   static absl::StatusOr<G2PVocabulary> From(const G2PVocabularyFb* fb);
+
+  // Validates Elias-Fano offsets, `romaji_table` string entries, and all
+  // encoded romaji varint IDs.
+  //
+  // Complexity: O(offsets bytes + encoded_romaji_data bytes +
+  // romaji_table size) time, O(1) extra space.
+  absl::Status Validate() const;
 
   G2PVocabulary(G2PVocabulary&&) = default;
   G2PVocabulary& operator=(G2PVocabulary&&) = default;
@@ -58,8 +68,9 @@ class G2PVocabulary {
     }
 
     bool operator==(const EntriesIterator& other) const {
-      return encoded_.size() == other.encoded_.size() &&
-             is_end_ == other.is_end_;
+      if (is_end_ && other.is_end_) return true;
+      if (is_end_ != other.is_end_) return false;
+      return encoded_.size() == other.encoded_.size();
     }
     bool operator!=(const EntriesIterator& other) const {
       return !(*this == other);
@@ -80,7 +91,15 @@ class G2PVocabulary {
    private:
     void Decode() {
       uint32_t r_id = 0;
-      QCHECK(subako_nlp::DecodeVarint32(&encoded_, &r_id));
+      if (fb_ == nullptr || fb_->romaji_table() == nullptr ||
+          !subako_nlp::DecodeVarint32(&encoded_, &r_id) ||
+          r_id >= fb_->romaji_table()->size() ||
+          fb_->romaji_table()->Get(r_id) == nullptr ||
+          fb_->romaji_table()->Get(r_id)->empty()) {
+        is_end_ = true;
+        encoded_ = {};
+        return;
+      }
       current_.romaji = fb_->romaji_table()->Get(r_id)->string_view();
     }
 
@@ -121,6 +140,11 @@ class G2PVocabulary {
     return fb_->romaji_table()->size();
   }
   absl::string_view GetRomajiString(uint32_t id) const {
+    if (fb_ == nullptr || fb_->romaji_table() == nullptr ||
+        id >= fb_->romaji_table()->size() ||
+        fb_->romaji_table()->Get(id) == nullptr) {
+      return {};
+    }
     return fb_->romaji_table()->Get(id)->string_view();
   }
 

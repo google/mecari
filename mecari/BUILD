@@ -837,9 +837,11 @@ cc_library(
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
         "@marisa-trie//:marisa-trie",
+        "@subako_nlp//subako_nlp/hamlex:marisa_trie_map",
         "@subako_nlp//subako_nlp/structured_perceptron:feature",
         "@subako_nlp//subako_nlp/structured_perceptron:feature_indexer",
     ],
@@ -850,11 +852,14 @@ cc_test(
     srcs = ["japanese_feature_extractor_test.cc"],
     deps = [
         ":japanese_feature_extractor",
+        ":japanese_feature_extractor_cc_fbs",
         ":japanese_feature_extractor_config_cc_fbs",
         ":japanese_lattice_mecari",
         ":japanese_node_mecari",
         "//mecari/semiotic:japanese_semiotic_type",
         "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
         "@flatbuffers",
@@ -1315,9 +1320,20 @@ cc_library(
 )
 
 cc_library(
+    name = "flatbuffer_validation",
+    hdrs = ["flatbuffer_validation.h"],
+    deps = [
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
+cc_library(
     name = "japanese_lattice_populator_resources",
     hdrs = ["japanese_lattice_populator_resources.h"],
     deps = [
+        ":flatbuffer_validation",
         ":japanese_lattice_populator_cc_fbs",
         ":pron_type",
         "//mecari/counter_suffix:suffix_word_verbalizer",
@@ -1334,8 +1350,6 @@ cc_library(
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/strings:string_view",
-        "@flatbuffers//:runtime_cc",
     ],
 )
 
@@ -1344,8 +1358,14 @@ cc_test(
     srcs = ["japanese_lattice_populator_resources_test.cc"],
     deps = [
         ":corpus_cc_proto",
+        ":japanese_analyzer_linear_pron_only_resources",
+        ":japanese_analyzer_linear_resources",
+        ":japanese_feature_extractor_cc_fbs",
+        ":japanese_feature_extractor_config_cc_fbs",
         ":japanese_lattice_populator_cc_fbs",
         ":japanese_lattice_populator_resources",
+        ":japanese_model_linear_cc_fbs",
+        ":japanese_model_linear_pron_only_cc_fbs",
         ":pron_type",
         "//mecari/counter_suffix:suffix_word_map_cc_fbs",
         "//mecari/counter_suffix:suffix_word_verbalizer_cc_fbs",
@@ -1353,6 +1373,8 @@ cc_test(
         "//mecari/lexicon:japanese_lexicon",
         "//mecari/lexicon:japanese_lexicon_data_cc_fbs",
         "//mecari/lexicon/builder:japanese_lexicon_builder",
+        "//mecari/pitch_accent:japanese_accent_feature_extractor_cc_fbs",
+        "//mecari/pitch_accent:japanese_accent_feature_extractor_config_cc_fbs",
         "//mecari/semiotic/japanese_monetary_data:japanese_monetary_data_cc_fbs",
         "//mecari/semiotic/time_zone_data:time_zone_data_cc_fbs",
         "//mecari/testing:mecari_test_main",
@@ -1361,7 +1383,10 @@ cc_test(
         "@abseil-cpp//absl/status:statusor",
         "@flatbuffers//:runtime_cc",
         "@subako_nlp//subako_nlp/flatbuffers:flatbuffers_build",
+        "@subako_nlp//subako_nlp/hamlex:entry_list_trie_cc_fbs",
         "@subako_nlp//subako_nlp/hamlex/builder:trie_builder",
+        "@subako_nlp//subako_nlp/structured_perceptron:feature_indexer_build",
+        "@subako_nlp//subako_nlp/structured_perceptron:feature_indexer_cc_fbs",
     ],
 )
 
@@ -1495,15 +1520,17 @@ cc_library(
     name = "japanese_analyzer_linear_resources",
     hdrs = ["japanese_analyzer_linear_resources.h"],
     deps = [
+        ":flatbuffer_validation",
         ":japanese_feature_extractor",
+        ":japanese_feature_extractor_cc_fbs",
+        ":japanese_lattice_populator_cc_fbs",
         ":japanese_lattice_populator_resources",
         ":japanese_model_linear_cc_fbs",
         "//mecari/pitch_accent:japanese_accent_feature_extractor",
+        "//mecari/pitch_accent:japanese_accent_feature_extractor_cc_fbs",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings",
-        "@flatbuffers",
     ],
 )
 
@@ -1708,14 +1735,15 @@ cc_library(
     name = "japanese_analyzer_linear_pron_only_resources",
     hdrs = ["japanese_analyzer_linear_pron_only_resources.h"],
     deps = [
+        ":flatbuffer_validation",
         ":japanese_feature_extractor",
+        ":japanese_feature_extractor_cc_fbs",
+        ":japanese_lattice_populator_cc_fbs",
         ":japanese_lattice_populator_resources",
         ":japanese_model_linear_pron_only_cc_fbs",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings",
-        "@flatbuffers",
     ],
 )
 

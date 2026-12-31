@@ -748,7 +748,10 @@ JapaneseAccentFeatureExtractor::JapaneseAccentFeatureExtractor(
       feature_indexer_(other.feature_indexer_),
       config_(other.config_),
       suffix_word_verbalizer_(other.suffix_word_verbalizer_),
-      edge_weight_cache_(std::move(other.edge_weight_cache_)) {
+      edge_weight_cache_(std::move(other.edge_weight_cache_)),
+      status_(std::move(other.status_)),
+      collect_only_(other.collect_only_),
+      keys_validated_(other.keys_validated_) {
   if (owned_feature_indexer_ != nullptr)
     feature_indexer_ = owned_feature_indexer_.get();
 }
@@ -756,11 +759,42 @@ JapaneseAccentFeatureExtractor::JapaneseAccentFeatureExtractor(
 JapaneseAccentFeatureExtractor::JapaneseAccentFeatureExtractor(
     const JapaneseAccentFeatureExtractorData* data,
     const counter_suffix::SuffixWordVerbalizer* suffix_word_verbalizer)
-    : owned_feature_indexer_(subako_nlp::FeatureIndexer::New(data->indexer())),
+    : owned_feature_indexer_(
+          data != nullptr && data->indexer() != nullptr
+              ? subako_nlp::FeatureIndexer::New(data->indexer())
+              : nullptr),
       feature_indexer_(owned_feature_indexer_.get()),
-      config_(data->config()),
-      suffix_word_verbalizer_(suffix_word_verbalizer),
-      edge_weight_cache_(BuildEdgeWeightCache()) {}
+      config_(data != nullptr ? data->config() : nullptr),
+      suffix_word_verbalizer_(suffix_word_verbalizer) {
+  if (owned_feature_indexer_ == nullptr) {
+    status_ = absl::InvalidArgumentError(
+        "JapaneseAccentFeatureExtractor is missing feature_indexer.");
+    return;
+  }
+  if (config_ == nullptr) {
+    status_ = absl::InvalidArgumentError(
+        "JapaneseAccentFeatureExtractor is missing config.");
+    return;
+  }
+  if (!owned_feature_indexer_->status().ok()) {
+    status_ = owned_feature_indexer_->status();
+    return;
+  }
+  if (config_->version() >= kLatestVersion) {
+    // Validate Elias-Fano keys before BuildEdgeWeightCache() queries the
+    // indexer.
+    status_ = owned_feature_indexer_->Validate();
+    if (!status_.ok()) return;
+    keys_validated_ = true;
+    edge_weight_cache_ = BuildEdgeWeightCache();
+  }
+}
+
+absl::Status JapaneseAccentFeatureExtractor::Validate() const {
+  ABSL_RETURN_IF_ERROR(status());
+  if (keys_validated_) return absl::OkStatus();
+  return feature_indexer_->Validate();
+}
 
 JapaneseAccentFeatureExtractor::JapaneseAccentFeatureExtractor(
     const subako_nlp::BaseFeatureIndexer* feature_indexer,
@@ -777,6 +811,7 @@ void JapaneseAccentFeatureExtractor::set_feature_indexer(
   feature_indexer_ = indexer;
   owned_feature_indexer_ = nullptr;
   edge_weight_cache_.reset();
+  keys_validated_ = false;
 }
 
 void JapaneseAccentFeatureExtractor::ExtractEdgeFeatures(

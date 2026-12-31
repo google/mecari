@@ -20,7 +20,6 @@
 #include <string>
 #include <utility>
 
-#include "absl/algorithm/container.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -38,12 +37,6 @@ namespace {
 
 namespace hamlex = ::subako_nlp::hamlex;
 
-#ifdef __ANDROID__
-constexpr std::uintptr_t kRequiredTrieAlignment = 4;
-#else
-constexpr std::uintptr_t kRequiredTrieAlignment = 8;
-#endif
-
 }  // namespace
 
 absl::StatusOr<JapanesePronunciationListData>
@@ -53,50 +46,26 @@ JapanesePronunciationListData::From(
     return absl::InvalidArgumentError(
         "JapanesePronunciationListDataFb is null.");
   }
-  if (data->trie() == nullptr || data->trie()->empty()) {
-    return absl::InvalidArgumentError(
-        "JapanesePronunciationListDataFb is missing trie data.");
-  }
-  if (reinterpret_cast<std::uintptr_t>(data->trie()->data()) %
-          kRequiredTrieAlignment !=
-      0) {
-    return absl::InvalidArgumentError(
-        "JapanesePronunciationListDataFb.trie is not properly aligned.");
-  }
-  const auto* spelling_to_trie_index = data->spelling_to_trie_index();
-  if (spelling_to_trie_index == nullptr) {
-    return absl::InvalidArgumentError(
-        "JapanesePronunciationListDataFb is missing spelling_to_trie_index.");
-  }
-  if (spelling_to_trie_index->key() == nullptr) {
-    return absl::InvalidArgumentError(
-        "JapanesePronunciationListDataFb.spelling_to_trie_index is missing "
-        "key.");
-  }
-  // ShrunkArrayBuilder omits `array` when all values are 0 (e.g. a
-  // single-spelling lexicon), producing an all-zero decode key that never
-  // dereferences the array pointer. Any non-zero decode key requires `array`.
-  const bool has_array = spelling_to_trie_index->array() != nullptr &&
-                         !spelling_to_trie_index->array()->empty();
-  if (!has_array && absl::c_any_of(*spelling_to_trie_index->key()->data(),
-                                   [](uint8_t byte) { return byte != 0; })) {
-    return absl::InvalidArgumentError(
-        "JapanesePronunciationListDataFb.spelling_to_trie_index is missing "
-        "array for non-zero decode key.");
-  }
-  hamlex::Trie pronunciation_lists_trie{data->trie()};
+  ABSL_ASSIGN_OR_RETURN(hamlex::Trie pronunciation_lists_trie,
+                        hamlex::Trie::From(data->trie()));
   if (pronunciation_lists_trie.empty()) {
     return absl::InvalidArgumentError(
         "JapanesePronunciationListDataFb.trie has no keys.");
   }
+  ABSL_ASSIGN_OR_RETURN(
+      hamlex::ShrunkArrayElementDecoder spelling_to_trie_index,
+      hamlex::ShrunkArrayElementDecoder::From(data->spelling_to_trie_index()));
   return JapanesePronunciationListData{
+      data,
       std::move(pronunciation_lists_trie),
-      hamlex::ShrunkArrayElementDecoder{spelling_to_trie_index},
+      std::move(spelling_to_trie_index),
   };
 }
 
-absl::Status JapanesePronunciationListData::ValidateSpellingIndices(
+absl::Status JapanesePronunciationListData::Validate(
     std::size_t num_spellings) const {
+  ABSL_RETURN_IF_ERROR(hamlex::ShrunkArrayElementDecoder::Validate(
+      data_->spelling_to_trie_index(), num_spellings));
   const std::size_t trie_size = pronunciation_lists_trie_.size();
   if (num_spellings > 0 && trie_size == 0) {
     return absl::InvalidArgumentError(

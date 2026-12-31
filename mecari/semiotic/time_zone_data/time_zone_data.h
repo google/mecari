@@ -38,11 +38,15 @@ namespace mecari {
 
 class TimeZoneData {
  public:
-  // Validates required fields, trie alignment, and that `time_zones()` covers
-  // all trie key IDs.
+  // Validates required fields, trie alignment and Marisa structure, that
+  // `time_zones()` covers all trie key IDs, and all `verbalization()` and
+  // `spelling()` strings (lengths and accent suffixes). Note that
+  // `MapMarisaTrie` does not validate internal Marisa rank tables or
+  // bitvectors; lookups bounds-check returned IDs against `time_zones()`.
   //
-  // Complexity: O(1) time (maps Marisa trie metadata and compares vector size
-  // against trie key count).
+  // Complexity: O(num_trie_levels + time_zones->size() + unique string bytes)
+  // time, O(unique entries + vectors + strings) extra space for pointer
+  // memoization.
   static absl::StatusOr<TimeZoneData> From(const TimeZoneDataBuffer* data);
 
   // Prefer `From()` unless `data` has already been validated.
@@ -75,6 +79,11 @@ class TimeZoneData {
   std::optional<Match> MatchPrefix(absl::string_view str) const;
 
  private:
+  TimeZoneData(const flatbuffers::Vector<
+                   flatbuffers::Offset<TimeZoneDataBufferEntry>>* time_zones,
+               marisa::Trie* trie)
+      : time_zones_(time_zones), trie_(trie) {}
+
   std::optional<Match> LongestSymbolPrefix(absl::string_view str) const;
   std::optional<UtcOffset> MatchUtcOffset(absl::string_view str) const;
 

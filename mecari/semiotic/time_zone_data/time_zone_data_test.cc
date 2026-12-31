@@ -20,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/inlined_vector.h"
@@ -36,6 +37,7 @@
 #include "mecari/semiotic/time_zone_data/time_zone_data.lite.fbs.h"
 #include "mecari/testing/get_runfiles_dir.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
+#include "subako_nlp/hamlex/builder/trie_builder.h"
 
 namespace mecari {
 namespace {
@@ -60,7 +62,7 @@ const TimeZoneData& GetData() {
 
 std::string to_string(const TimeZoneDataBufferEntry* entry) {
   if (entry == nullptr || entry->verbalization() == nullptr ||
-      entry->verbalization()->size() == 0)
+      entry->verbalization()->empty())
     return "";
   std::ostringstream os;
   os << entry->verbalization()->Get(0)->str();
@@ -155,6 +157,42 @@ TEST(TimeZoneData, FromValidatesNullAndAlignment) {
   EXPECT_THAT(TimeZoneData::From(misaligned),
               absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
 #endif
+
+  // Corrupt Marisa trie bytes are rejected safely instead of aborting.
+  {
+    flatbuffers::FlatBufferBuilder bad_fbb;
+    bad_fbb.ForceVectorAlignment(16, sizeof(uint8_t), 8);
+    const auto bad_trie = bad_fbb.CreateVector(std::vector<uint8_t>(16, 0xAB));
+    const auto tz_vec = bad_fbb.CreateVector(
+        std::vector<flatbuffers::Offset<TimeZoneDataBufferEntry>>{});
+    bad_fbb.Finish(CreateTimeZoneDataBuffer(bad_fbb, tz_vec, bad_trie));
+    const auto* bad_root =
+        flatbuffers::GetRoot<TimeZoneDataBuffer>(bad_fbb.GetBufferPointer());
+    EXPECT_THAT(TimeZoneData::From(bad_root),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Malformed accent suffix, empty pron before '_', out-of-range accent (> 31),
+  // and oversized strings (> UINT16_MAX) are rejected by From().
+  subako_nlp::hamlex::TrieBuilder trie_builder;
+  trie_builder.Add("JST");
+  const auto valid_trie = std::move(trie_builder).Build();
+  for (const std::string& bad_pron :
+       {std::string("にほん_bad"), std::string("_0"), std::string("にほん_32"),
+        std::string(70000, 'a')}) {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto entry = CreateTimeZoneDataBufferEntry(
+        fbb, fbb.CreateVectorOfStrings(std::vector<std::string>{bad_pron}),
+        fbb.CreateVectorOfStrings(std::vector<std::string>{"日本"}));
+    const auto tz_vec = fbb.CreateVector(
+        std::vector<flatbuffers::Offset<TimeZoneDataBufferEntry>>{entry});
+    const auto trie_vec = valid_trie.ToFlatBuffer(fbb);
+    fbb.Finish(CreateTimeZoneDataBuffer(fbb, tz_vec, trie_vec));
+    EXPECT_THAT(TimeZoneData::From(flatbuffers::GetRoot<TimeZoneDataBuffer>(
+                    fbb.GetBufferPointer())),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument))
+        << "bad_pron=" << bad_pron.substr(0, 32);
+  }
 }
 
 }  // namespace

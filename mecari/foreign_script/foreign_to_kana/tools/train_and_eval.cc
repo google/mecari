@@ -884,6 +884,7 @@ absl::StatusOr<TrainingResult> RunTrainingAndEval(
       subako_nlp::FeatureIndexer::New(
           flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
               fi_fbb.GetBufferPointer()));
+  ABSL_RETURN_IF_ERROR(fi->status());
 
   TrainingResult result;
   LOG(INFO) << "Evaluating full-word accuracy...";
@@ -934,6 +935,7 @@ absl::StatusOr<TrainingResult> RunTrainingAndEval(
       subako_nlp::FeatureIndexer::New(
           flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
               fi_pruned_fbb->GetBufferPointer()));
+  ABSL_RETURN_IF_ERROR(fi_pruned->status());
 
   LOG(INFO) << "Evaluating pruned weights...";
   RescoreInstances(trainer, feature_extractor, *fi_pruned);
@@ -969,6 +971,7 @@ absl::StatusOr<TrainingResult> RunTrainingAndEval(
       subako_nlp::FeatureIndexer::New(
           flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
               fi_quantized_fbb->GetBufferPointer()));
+  ABSL_RETURN_IF_ERROR(fi_quantized->status());
 
   LOG(INFO) << "Evaluating pruned and quantized weights...";
   RescoreInstances(trainer, feature_extractor, *fi_quantized);

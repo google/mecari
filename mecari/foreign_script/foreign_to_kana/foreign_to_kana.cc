@@ -14,6 +14,7 @@
 
 #include "mecari/foreign_script/foreign_to_kana/foreign_to_kana.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -29,6 +30,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "flatbuffers/buffer.h"
+#include "mecari/flatbuffer_validation.h"
 #include "mecari/foreign_script/foreign_to_kana/foreign_to_kana_model_data.lite.fbs.h"
 #include "mecari/foreign_script/foreign_to_kana/g2p_feature_extractor.h"
 #include "mecari/foreign_script/foreign_to_kana/g2p_lattice.h"
@@ -36,14 +38,28 @@
 #include "mecari/foreign_script/foreign_to_kana/romaji_to_kana.h"
 #include "mecari/foreign_script/foreign_to_kana/vocabulary/g2p_vocabulary.h"
 #include "mecari/foreign_script/foreign_to_kana/vocabulary/g2p_vocabulary.lite.fbs.h"
-#include "subako_nlp/structured_perceptron/feature.h"
 #include "subako_nlp/structured_perceptron/feature_indexer.h"
+#include "subako_nlp/structured_perceptron/feature_indexer.lite.fbs.h"
 #include "subako_nlp/text_lattice/viterbi_decoder.h"
 #include "subako_nlp/unicode/grapheme_clusters.h"
 #include "subako_nlp/unicode/utf8_fold_case.h"
 #include "subako_nlp/unicode/utf8_normalize.h"
 
 namespace mecari::foreign_to_kana {
+namespace {
+
+absl::Status ValidateRomajiLengths(const G2PVocabulary& vocabulary) {
+  const std::uint32_t num_romaji = vocabulary.num_unique_romaji_values();
+  for (std::uint32_t i = 0; i < num_romaji; ++i) {
+    if (vocabulary.GetRomajiString(i).size() > sizeof(G2PNode::romaji_data)) {
+      return absl::InvalidArgumentError(
+          "ForeignToKana vocabulary romaji entry exceeds maximum node length");
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
 
 absl::StatusOr<std::string> NormalizeSurface(absl::string_view input) {
   std::string result;
@@ -63,7 +79,19 @@ ForeignToKanaConverter::ForeignToKanaConverter(
 
 // static
 absl::StatusOr<ForeignToKanaConverter> ForeignToKanaConverter::Create(
+    const void* data, std::size_t size) {
+  ABSL_RETURN_IF_ERROR(VerifyRootFlatBuffer<ForeignToKanaModelData>(
+      data, size, ForeignToKanaModelDataIdentifier(), "ForeignToKanaModelData",
+      /*max_tables=*/64));
+  return Create(GetForeignToKanaModelData(data));
+}
+
+// static
+absl::StatusOr<ForeignToKanaConverter> ForeignToKanaConverter::Create(
     const void* absl_nonnull data) {
+  if (data == nullptr) {
+    return absl::InvalidArgumentError("Model data buffer is null");
+  }
   if (!ForeignToKanaModelDataBufferHasIdentifier(data)) {
     return absl::InvalidArgumentError(
         "Model data is missing the correct identifier");
@@ -78,6 +106,9 @@ absl::StatusOr<ForeignToKanaConverter> ForeignToKanaConverter::Create(
     return absl::InvalidArgumentError("model_data must not be null");
   }
 
+  ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<subako_nlp::FeatureIndexerData>(
+      model_data->feature_indexer(), "ForeignToKanaModelData",
+      "feature_indexer", /*max_tables=*/64));
   auto feature_indexer = subako_nlp::FeatureIndexer::New(
       model_data->feature_indexer_nested_root());
   if (!feature_indexer) {
@@ -85,31 +116,43 @@ absl::StatusOr<ForeignToKanaConverter> ForeignToKanaConverter::Create(
   }
   ABSL_RETURN_IF_ERROR(feature_indexer->status());
 
+  ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<G2PVocabularyFb>(
+      model_data->vocabulary(), "ForeignToKanaModelData", "vocabulary",
+      /*max_tables=*/64));
   const auto* vocab_bytes = model_data->vocabulary();
-  if (vocab_bytes == nullptr) {
-    return absl::InternalError("Vocabulary missing in model");
-  }
   const auto* vocab_fb =
       flatbuffers::GetRoot<G2PVocabularyFb>(vocab_bytes->data());
   ABSL_ASSIGN_OR_RETURN(auto lexicon, G2PVocabulary::From(vocab_fb));
-
   const uint32_t num_graphemes = lexicon.num_spellings();
-
-  std::vector<subako_nlp::IndexedFloatFeature::IndexType> grapheme_edge_ids;
-  EdgeScorer::PrecomputeGraphemeEdgeFeatureIds(*feature_indexer, num_graphemes,
-                                               grapheme_edge_ids);
-
-  std::vector<float> grapheme_edge_weights;
-  grapheme_edge_weights.reserve(grapheme_edge_ids.size());
-  for (auto id : grapheme_edge_ids) {
-    grapheme_edge_weights.push_back(
-        id != subako_nlp::IndexedFloatFeature::kInvalidIndex
-            ? feature_indexer->GetWeight(id)
-            : 0.0f);
+  if (num_graphemes > EdgeScorer::kMaxGraphemes) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("ForeignToKana vocabulary grapheme count ", num_graphemes,
+                     " exceeds maximum ", EdgeScorer::kMaxGraphemes));
   }
+
+  // Validate Elias-Fano keys and vocabulary offsets before
+  // PrecomputeGraphemeEdgeWeights queries the indexer and callers inspect
+  // entries.
+  ABSL_RETURN_IF_ERROR(feature_indexer->Validate());
+  ABSL_RETURN_IF_ERROR(lexicon.Validate());
+  ABSL_RETURN_IF_ERROR(ValidateRomajiLengths(lexicon));
+
+  ABSL_ASSIGN_OR_RETURN(std::vector<float> grapheme_edge_weights,
+                        EdgeScorer::PrecomputeGraphemeEdgeWeights(
+                            *feature_indexer, num_graphemes));
 
   return ForeignToKanaConverter(std::move(feature_indexer), std::move(lexicon),
                                 model_data, std::move(grapheme_edge_weights));
+}
+
+absl::Status ForeignToKanaConverter::Validate() const {
+  if (feature_indexer_ == nullptr) {
+    return absl::InvalidArgumentError(
+        "ForeignToKanaConverter is missing feature_indexer");
+  }
+  // `Create()` already validated `feature_indexer_`, `vocabulary_`, and romaji
+  // lengths, and this converter is immutable afterward.
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::vector<WordResult>> ForeignToKanaConverter::Convert(

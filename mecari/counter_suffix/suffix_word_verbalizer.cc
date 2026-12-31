@@ -15,10 +15,14 @@
 #include "mecari/counter_suffix/suffix_word_verbalizer.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -48,17 +52,271 @@ absl::string_view FbStrView(const flatbuffers::String* str) {
 }  // namespace
 
 absl::Status SuffixWordVerbalizer::Init(const SuffixWordVerbalizerData* data) {
-  RET_CHECK(data != nullptr);
-  RET_CHECK(data->suffix_word_map() != nullptr);
+  if (data == nullptr) {
+    return absl::InvalidArgumentError("SuffixWordVerbalizerData is null.");
+  }
+  if (data->suffix_word_map() == nullptr ||
+      data->suffix_word_map()->entries() == nullptr) {
+    return absl::InvalidArgumentError(
+        "SuffixWordVerbalizerData is missing suffix_word_map entries.");
+  }
   suffix_word_map_ = data->suffix_word_map()->entries();
-  RET_CHECK(suffix_word_map_ != nullptr);
   const auto* rules = data->verbalizer_rules();
-  RET_CHECK(rules != nullptr);
+  if (rules == nullptr) {
+    return absl::InvalidArgumentError(
+        "SuffixWordVerbalizerData is missing verbalizer_rules.");
+  }
   exception_rules_map_ = rules->exception_rules_map();
   exception_rules_values_ = rules->exception_rules_values();
   unidic_category_rule_map_ = rules->unidic_rules_map();
   unidic_category_rule_values_ = rules->unidic_rules_values();
   general_category_rules_ = rules->general_category_rules();
+  return ValidateTables();
+}
+
+absl::Status SuffixWordVerbalizer::Validate() const { return status_; }
+
+absl::Status SuffixWordVerbalizer::ValidateTables() const {
+  if (suffix_word_map_ == nullptr) {
+    return absl::InvalidArgumentError(
+        "SuffixWordVerbalizer is missing suffix_word_map.");
+  }
+  constexpr std::size_t kMaxSubNodeTextLen =
+      std::numeric_limits<std::uint16_t>::max();
+  auto fits_subnode = [](const flatbuffers::String* s) {
+    return s == nullptr || s->size() <= kMaxSubNodeTextLen;
+  };
+  // Track visited table and vector pointers so shared FlatBuffer DAG nodes are
+  // traversed at most once while still checking adjacent key order in every
+  // keyed vector queried via `LookupByKey()`.
+  absl::flat_hash_set<const void*> seen;
+
+  const flatbuffers::String* prev_surface = nullptr;
+  for (const auto* entry : *suffix_word_map_) {
+    if (entry == nullptr || entry->surface() == nullptr ||
+        entry->words() == nullptr) {
+      return absl::InvalidArgumentError(
+          "SuffixWordVerbalizer suffix_word_map has null entry or words.");
+    }
+    if (prev_surface != nullptr && prev_surface != entry->surface() &&
+        std::strcmp(prev_surface->c_str(), entry->surface()->c_str()) > 0) {
+      return absl::InvalidArgumentError(
+          "SuffixWordVerbalizer suffix_word_map entries are not sorted.");
+    }
+    prev_surface = entry->surface();
+    if (!seen.insert(entry).second) continue;
+    if (!seen.insert(entry->words()).second) continue;
+    const flatbuffers::String* prev_pron = nullptr;
+    for (const auto* word : *entry->words()) {
+      if (word == nullptr || word->pron() == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer suffix_word_map word is null or missing "
+            "pron.");
+      }
+      if (prev_pron != nullptr && prev_pron != word->pron() &&
+          std::strcmp(prev_pron->c_str(), word->pron()->c_str()) > 0) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer suffix_word_map words are not sorted.");
+      }
+      prev_pron = word->pron();
+      if (!seen.insert(word).second) continue;
+      if (!fits_subnode(word->pron()) ||
+          !fits_subnode(word->canonical_pron())) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer suffix_word_map pron exceeds maximum "
+            "length.");
+      }
+    }
+  }
+  if (exception_rules_map_ != nullptr) {
+    if (!exception_rules_map_->empty() && exception_rules_values_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "SuffixWordVerbalizer has exception_rules_map without "
+          "exception_rules_values.");
+    }
+    const flatbuffers::String* prev_suf = nullptr;
+    for (const auto* mapping : *exception_rules_map_) {
+      if (mapping == nullptr || mapping->suf() == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer exception_rules_map has null entry or key.");
+      }
+      if (prev_suf != nullptr && prev_suf != mapping->suf() &&
+          std::strcmp(prev_suf->c_str(), mapping->suf()->c_str()) > 0) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer exception_rules_map entries are not sorted.");
+      }
+      prev_suf = mapping->suf();
+      if (mapping->value_index() >= exception_rules_values_->size()) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer exception_rules_map value_index out of "
+            "bounds.");
+      }
+    }
+  }
+  if (exception_rules_values_ != nullptr) {
+    for (const auto* rule : *exception_rules_values_) {
+      if (rule == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer exception_rules_values has null rule.");
+      }
+      if (!seen.insert(rule).second) continue;
+      if (rule->code_point_before_ne() != nullptr &&
+          seen.insert(rule->code_point_before_ne()).second) {
+        for (const auto* cp : *rule->code_point_before_ne()) {
+          if (cp == nullptr) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer code_point_before_ne has null string.");
+          }
+        }
+      }
+      if (rule->num() != nullptr && seen.insert(rule->num()).second) {
+        for (const auto* m : *rule->num()) {
+          if (m == nullptr || m->eq() == nullptr || m->pron() == nullptr) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer num matcher has null eq or pron.");
+          }
+          if (!seen.insert(m).second) continue;
+          if (!fits_subnode(m->pron()->num()) ||
+              !fits_subnode(m->pron()->suf())) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer num matcher pron exceeds maximum "
+                "length.");
+          }
+        }
+      }
+      if (rule->last_digit() != nullptr &&
+          seen.insert(rule->last_digit()).second) {
+        for (const auto* m : *rule->last_digit()) {
+          if (m == nullptr || m->eq() == nullptr || m->pron() == nullptr) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer last_digit matcher has null eq or pron.");
+          }
+          if (!seen.insert(m).second) continue;
+          if (!fits_subnode(m->pron()->num()) ||
+              !fits_subnode(m->pron()->suf())) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer last_digit matcher pron exceeds maximum "
+                "length.");
+          }
+        }
+      }
+      if (rule->num_text() != nullptr && seen.insert(rule->num_text()).second) {
+        for (const auto* m : *rule->num_text()) {
+          if (m == nullptr || m->eq() == nullptr || m->pron() == nullptr) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer num_text matcher has null eq or pron.");
+          }
+          if (!seen.insert(m).second) continue;
+          if (!fits_subnode(m->pron()->num()) ||
+              !fits_subnode(m->pron()->suf())) {
+            return absl::InvalidArgumentError(
+                "SuffixWordVerbalizer num_text matcher pron exceeds maximum "
+                "length.");
+          }
+          if (seen.insert(m->eq()).second) {
+            for (const auto* eq : *m->eq()) {
+              if (eq == nullptr) {
+                return absl::InvalidArgumentError(
+                    "SuffixWordVerbalizer num_text matcher has null eq "
+                    "string.");
+              }
+            }
+          }
+        }
+      }
+      if (rule->otherwise() != nullptr) {
+        if (rule->otherwise()->pron() == nullptr) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer otherwise matcher has null pron.");
+        }
+        if (!fits_subnode(rule->otherwise()->pron()->num()) ||
+            !fits_subnode(rule->otherwise()->pron()->suf())) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer otherwise matcher pron exceeds maximum "
+              "length.");
+        }
+      }
+    }
+  }
+  if (unidic_category_rule_map_ != nullptr) {
+    if (!unidic_category_rule_map_->empty() &&
+        unidic_category_rule_values_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "SuffixWordVerbalizer has unidic_rules_map without "
+          "unidic_rules_values.");
+    }
+    const flatbuffers::String* prev_category = nullptr;
+    for (const auto* mapping : *unidic_category_rule_map_) {
+      if (mapping == nullptr || mapping->category() == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer unidic_rules_map has null entry or key.");
+      }
+      if (prev_category != nullptr && prev_category != mapping->category() &&
+          std::strcmp(prev_category->c_str(), mapping->category()->c_str()) >
+              0) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer unidic_rules_map entries are not sorted.");
+      }
+      prev_category = mapping->category();
+      if (mapping->value_index() >= unidic_category_rule_values_->size()) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer unidic_rules_map value_index out of bounds.");
+      }
+    }
+  }
+  if (unidic_category_rule_values_ != nullptr) {
+    for (const auto* rule : *unidic_category_rule_values_) {
+      if (rule == nullptr || rule->num_pron() == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer unidic_rules_values has null rule or "
+            "num_pron.");
+      }
+      if (!seen.insert(rule).second) continue;
+      if (!seen.insert(rule->num_pron()).second) continue;
+      for (const auto* m : *rule->num_pron()) {
+        if (m == nullptr) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer unidic rule num_pron has null matcher.");
+        }
+        if (!seen.insert(m).second) continue;
+        if (!fits_subnode(m->replace()) || !fits_subnode(m->suf_replace())) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer unidic rule replacement exceeds maximum "
+              "length.");
+        }
+      }
+    }
+  }
+  if (general_category_rules_ != nullptr) {
+    std::optional<std::uint8_t> prev_category;
+    for (const auto* rule : *general_category_rules_) {
+      if (rule == nullptr || rule->num_pron() == nullptr) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer general_category_rules has null rule or "
+            "num_pron.");
+      }
+      const auto category = static_cast<std::uint8_t>(rule->category());
+      if (prev_category.has_value() && *prev_category > category) {
+        return absl::InvalidArgumentError(
+            "SuffixWordVerbalizer general_category_rules are not sorted.");
+      }
+      prev_category = category;
+      if (!seen.insert(rule).second) continue;
+      if (!seen.insert(rule->num_pron()).second) continue;
+      for (const auto* m : *rule->num_pron()) {
+        if (m == nullptr) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer general rule num_pron has null matcher.");
+        }
+        if (!seen.insert(m).second) continue;
+        if (!fits_subnode(m->replace()) || !fits_subnode(m->suf_replace())) {
+          return absl::InvalidArgumentError(
+              "SuffixWordVerbalizer general rule replacement exceeds maximum "
+              "length.");
+        }
+      }
+    }
+  }
   return absl::OkStatus();
 }
 
@@ -164,7 +422,8 @@ absl::StatusOr<bool> SuffixWordVerbalizer::Verbalize(
                           "\n");
         }
       }
-      if (word->unidic_category() != nullptr) {
+      if (word->unidic_category() != nullptr &&
+          unidic_category_rule_map_ != nullptr) {
         const auto rule_it = unidic_category_rule_map_->LookupByKey(
             FbStrView(word->unidic_category()));
         if (rule_it != nullptr) {
@@ -224,7 +483,10 @@ bool SuffixWordVerbalizer::IsCounterSuffix(
 absl::StatusOr<std::optional<absl::string_view>>
 SuffixWordVerbalizer::GetCounterSuffixType(
     absl::string_view suffix, absl::string_view suffix_reading) const {
-  if (exception_rules_map_->LookupByKey(suffix) != nullptr) return suffix;
+  if (exception_rules_map_ != nullptr &&
+      exception_rules_map_->LookupByKey(suffix) != nullptr) {
+    return suffix;
+  }
   const auto* entry =
       suffix_word_map_->LookupByKey(absl::AsciiStrToLower(suffix));
   if (entry == nullptr) return std::nullopt;

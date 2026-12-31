@@ -95,7 +95,23 @@ class JapaneseAccentFeatureExtractor {
 
   const JapaneseAccentFeatureExtractorConfig* config() const { return config_; }
 
-  virtual absl::Status status() const { return feature_indexer_->status(); }
+  virtual absl::Status status() const {
+    if (!status_.ok()) return status_;
+    if (feature_indexer_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseAccentFeatureExtractor is missing feature_indexer.");
+    }
+    if (config_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseAccentFeatureExtractor is missing config.");
+    }
+    return feature_indexer_->status();
+  }
+
+  // Validates the accent feature extractor status and runs full linear
+  // validation on the underlying feature indexer unless already validated
+  // during construction (`version >= kLatestVersion`).
+  absl::Status Validate() const;
 
   void set_feature_indexer(const subako_nlp::BaseFeatureIndexer* indexer);
 
@@ -135,7 +151,9 @@ class JapaneseAccentFeatureExtractor {
   const JapaneseAccentFeatureExtractorConfig* config_ = nullptr;
   const counter_suffix::SuffixWordVerbalizer* suffix_word_verbalizer_ = nullptr;
   std::unique_ptr<EdgeWeightCache> edge_weight_cache_;
+  absl::Status status_;
   bool collect_only_ = false;
+  bool keys_validated_ = false;
 };
 
 // Visible for testing.

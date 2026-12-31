@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -32,6 +33,7 @@
 #include "mecari/semiotic/japanese_monetary_data/japanese_monetary_data.lite.fbs.h"
 #include "mecari/testing/get_runfiles_dir.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
+#include "subako_nlp/hamlex/builder/trie_builder.h"
 
 namespace mecari {
 namespace {
@@ -182,6 +184,74 @@ TEST(JapaneseMonetaryDataTest, FromValidatesNullAndAlignment) {
   EXPECT_THAT(JapaneseMonetaryData::From(misaligned),
               absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
 #endif
+
+  // Corrupt Marisa trie bytes are rejected safely instead of aborting.
+  {
+    flatbuffers::FlatBufferBuilder bad_fbb;
+    const auto currencies =
+        bad_fbb.CreateVector(std::vector<flatbuffers::Offset<CurrencyInfo>>{});
+    const auto symbols =
+        bad_fbb.CreateVectorOfStructs(std::vector<CurrencySymbol>{});
+    bad_fbb.ForceVectorAlignment(16, sizeof(uint8_t), 8);
+    const auto bad_trie = bad_fbb.CreateVector(std::vector<uint8_t>(16, 0xAB));
+    bad_fbb.ForceVectorAlignment(16, sizeof(uint8_t), 8);
+    const auto bad_rev_trie =
+        bad_fbb.CreateVector(std::vector<uint8_t>(16, 0xCD));
+    bad_fbb.Finish(CreateJapaneseMonetaryDataBuffer(
+        bad_fbb, currencies, symbols, bad_trie, symbols, bad_rev_trie,
+        /*max_symbol_len=*/1));
+    const auto* bad_root = flatbuffers::GetRoot<JapaneseMonetaryDataBuffer>(
+        bad_fbb.GetBufferPointer());
+    EXPECT_THAT(JapaneseMonetaryData::From(bad_root),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Missing/empty iso4217_code, empty pron, and invalid accent are rejected.
+  subako_nlp::hamlex::TrieBuilder trie_builder;
+  trie_builder.Add("$");
+  const auto valid_trie = std::move(trie_builder).Build();
+  auto build_currency_test = [&](flatbuffers::FlatBufferBuilder& fbb,
+                                 flatbuffers::Offset<CurrencyInfo> currency) {
+    const auto currencies = fbb.CreateVector(
+        std::vector<flatbuffers::Offset<CurrencyInfo>>{currency});
+    const std::vector<CurrencySymbol> syms = {
+        CurrencySymbol(0, CurrencyUnitCountryVerbalizationType::ANY)};
+    const auto symbols = fbb.CreateVectorOfStructs(syms);
+    const auto rev_symbols = fbb.CreateVectorOfStructs(syms);
+    const auto trie_vec = valid_trie.ToFlatBuffer(fbb);
+    const auto rev_trie_vec = valid_trie.ToFlatBuffer(fbb);
+    fbb.Finish(CreateJapaneseMonetaryDataBuffer(
+        fbb, currencies, symbols, trie_vec, rev_symbols, rev_trie_vec,
+        /*max_symbol_len=*/1));
+    return flatbuffers::GetRoot<JapaneseMonetaryDataBuffer>(
+        fbb.GetBufferPointer());
+  };
+
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto currency = CreateCurrencyInfo(fbb, /*iso4217_code=*/0);
+    EXPECT_THAT(JapaneseMonetaryData::From(build_currency_test(fbb, currency)),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto currency = CreateCurrencyInfo(fbb, fbb.CreateString("USD"),
+                                             CurrencySubunitsType::HUNDRED,
+                                             fbb.CreateString("   "));
+    EXPECT_THAT(JapaneseMonetaryData::From(build_currency_test(fbb, currency)),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+  for (const std::string& bad_pron :
+       {std::string("どる_999"), std::string("どる_32"), std::string("_0"),
+        std::string(70000, 'a')}) {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto currency = CreateCurrencyInfo(fbb, fbb.CreateString("USD"),
+                                             CurrencySubunitsType::HUNDRED,
+                                             fbb.CreateString(bad_pron));
+    EXPECT_THAT(JapaneseMonetaryData::From(build_currency_test(fbb, currency)),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument))
+        << "bad_pron=" << bad_pron.substr(0, 32);
+  }
 }
 
 }  // namespace

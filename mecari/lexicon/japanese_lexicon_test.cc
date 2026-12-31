@@ -33,6 +33,8 @@
 #include "flatbuffers/detached_buffer.h"
 #include "flatbuffers/flatbuffer_builder.h"
 #include "flatbuffers/stl_emulation.h"
+#include "gloop/util/coding/elias_fano/coding.h"
+#include "gloop/util/coding/elias_fano/options.h"
 #include "gloop/util/task/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -42,6 +44,7 @@
 #include "mecari/lexicon/japanese_dictionary_tag.h"
 #include "mecari/lexicon/japanese_lexicon_data.h"
 #include "mecari/lexicon/japanese_lexicon_data.lite.fbs.h"
+#include "mecari/lexicon/japanese_pronunciation_codebook.h"
 #include "mecari/lexicon/japanese_pronunciation_list_data.h"
 #include "mecari/lexicon/japanese_pronunciation_list_data.lite.fbs.h"
 #include "mecari/testing/get_runfiles_dir.h"
@@ -59,6 +62,7 @@ using ::absl_testing::StatusIs;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::FieldsAre;
+using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Optional;
 
@@ -775,8 +779,9 @@ TEST(HamlexJapaneseLexiconTest,
     fbb.Finish(CreateHamlexJapaneseLexiconDataFb(fbb, elt, pron_data));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 }
@@ -791,10 +796,9 @@ TEST(HamlexJapaneseLexiconTest, FullValidationSucceedsOnValidDictionary) {
   fbb.Finish(offset);
   const auto* root =
       flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(fbb.GetBufferPointer());
-  ABSL_ASSERT_OK_AND_ASSIGN(
-      const HamlexJapaneseLexicon lexicon,
-      HamlexJapaneseLexicon::From(
-          root, HamlexJapaneseLexicon::ValidationMode::kFull));
+  ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexicon lexicon,
+                            HamlexJapaneseLexicon::From(root));
+  ABSL_EXPECT_OK(lexicon.Validate());
   EXPECT_EQ(lexicon.size(), 8);
   EXPECT_TRUE(lexicon.Contains("日", "にち"));
 }
@@ -818,10 +822,9 @@ TEST(HamlexJapaneseLexiconTest,
   fbb.Finish(offset);
   const auto* root =
       flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(fbb.GetBufferPointer());
-  ABSL_ASSERT_OK_AND_ASSIGN(
-      const HamlexJapaneseLexicon lexicon,
-      HamlexJapaneseLexicon::From(
-          root, HamlexJapaneseLexicon::ValidationMode::kFull));
+  ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexicon lexicon,
+                            HamlexJapaneseLexicon::From(root));
+  ABSL_EXPECT_OK(lexicon.Validate());
   EXPECT_EQ(lexicon.size(), 2);
   EXPECT_THAT(
       lexicon["あ"],
@@ -863,8 +866,9 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 1)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 
@@ -885,8 +889,9 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 1)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 
@@ -908,8 +913,9 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 2)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 
@@ -930,8 +936,9 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 1)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 
@@ -953,8 +960,9 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 2)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
   }
 
@@ -983,9 +991,224 @@ TEST(HamlexJapaneseLexiconTest, RejectsMalformedEntryListDataSlices) {
         CreateHamlexJapaneseLexiconDataFb(fbb, elt, build_pron_data(fbb, 1)));
     const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
         fbb.GetBufferPointer());
-    EXPECT_THAT(HamlexJapaneseLexiconData::From(
-                    root, HamlexJapaneseLexiconData::ValidationMode::kFull),
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
                 StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+}
+
+TEST(HamlexJapaneseLexiconTest, RejectsCorruptTriesAndShrunkArrays) {
+  subako_nlp::hamlex::TrieBuilder pron_trie_builder;
+  pron_trie_builder.Add("にち");
+  const auto valid_pron_trie = std::move(pron_trie_builder).Build();
+
+  // Corrupt Marisa bytes in entry_list_trie.trie_data are rejected safely.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    fbb.ForceVectorAlignment(16, sizeof(uint8_t), 8);
+    const auto bad_trie = fbb.CreateVector(std::vector<uint8_t>(16, 0xAB));
+    const auto data_vec = fbb.CreateVector(std::vector<uint8_t>{});
+    const auto offsets_vec =
+        subako_nlp::hamlex::BuildListOffsets({0, 0}).ToFlatBuffer(fbb);
+    const auto elt = subako_nlp::hamlex::CreateEntryListTrieFb(
+        fbb, bad_trie, data_vec, offsets_vec);
+    fbb.Finish(CreateHamlexJapaneseLexiconDataFb(fbb, elt));
+    const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
+        fbb.GetBufferPointer());
+    EXPECT_THAT(HamlexJapaneseLexiconData::From(root),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Corrupt Marisa bytes in pronunciation_data.trie are rejected safely.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    fbb.ForceVectorAlignment(16, sizeof(uint8_t), 8);
+    const auto bad_trie = fbb.CreateVector(std::vector<uint8_t>(16, 0xCD));
+    subako_nlp::hamlex::ShrunkArrayFbKey zero_key;
+    const auto shrunk = subako_nlp::hamlex::CreateShrunkArrayFb(fbb, &zero_key);
+    fbb.Finish(CreateJapanesePronunciationListDataFb(fbb, bad_trie, shrunk));
+    const auto* root = flatbuffers::GetRoot<JapanesePronunciationListDataFb>(
+        fbb.GetBufferPointer());
+    EXPECT_THAT(JapanesePronunciationListData::From(root),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Malformed ShrunkArray decode key is rejected in From().
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto trie_vec = valid_pron_trie.ToFlatBuffer(fbb);
+    uint8_t bad_key_bytes[16] = {};
+    bad_key_bytes[0] = 65;  // main width 3 > 64
+    const subako_nlp::hamlex::ShrunkArrayFbKey bad_key(
+        flatbuffers::make_span(bad_key_bytes));
+    const auto arr = fbb.CreateVector(std::vector<uint8_t>(8, 0));
+    const auto shrunk =
+        subako_nlp::hamlex::CreateShrunkArrayFb(fbb, &bad_key, arr);
+    fbb.Finish(CreateJapanesePronunciationListDataFb(fbb, trie_vec, shrunk));
+    const auto* root = flatbuffers::GetRoot<JapanesePronunciationListDataFb>(
+        fbb.GetBufferPointer());
+    EXPECT_THAT(JapanesePronunciationListData::From(root),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Truncated multi-word ShrunkArray buffer passes O(1) From() (element 0
+  // fits) and is rejected by Validate() before spelling index lookups.
+  {
+    subako_nlp::hamlex::TrieBuilder multi_spelling_builder;
+    std::vector<uint64_t> values;
+    std::vector<uint64_t> list_offsets = {0};
+    for (int i = 0; i < 16; ++i) {
+      multi_spelling_builder.Add(std::string(1, static_cast<char>('a' + i)));
+      values.push_back(static_cast<uint64_t>((i + 1) * 100));
+      list_offsets.push_back(0);
+    }
+    const auto multi_spelling_trie = std::move(multi_spelling_builder).Build();
+
+    flatbuffers::FlatBufferBuilder src_fbb;
+    const auto valid_shrunk_offset =
+        subako_nlp::hamlex::BuildShrunkArrayFlatBuffer(
+            src_fbb, values,
+            subako_nlp::hamlex::ShrunkArrayComplexity::kZerosMsb);
+    const auto* valid_shrunk =
+        flatbuffers::GetTemporaryPointer(src_fbb, valid_shrunk_offset);
+    ASSERT_NE(valid_shrunk->key(), nullptr);
+    ASSERT_NE(valid_shrunk->array(), nullptr);
+    ASSERT_GE(valid_shrunk->array()->size(), 16);
+
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto trie_vec = multi_spelling_trie.ToFlatBuffer(fbb);
+    const auto data_vec = fbb.CreateVector(std::vector<uint8_t>{});
+    const auto offsets_vec =
+        subako_nlp::hamlex::BuildListOffsets(list_offsets).ToFlatBuffer(fbb);
+    const auto elt = subako_nlp::hamlex::CreateEntryListTrieFb(
+        fbb, trie_vec, data_vec, offsets_vec);
+    const subako_nlp::hamlex::ShrunkArrayFbKey key = *valid_shrunk->key();
+    const auto truncated_arr = fbb.CreateVector(
+        valid_shrunk->array()->data(), valid_shrunk->array()->size() - 8);
+    const auto shrunk =
+        subako_nlp::hamlex::CreateShrunkArrayFb(fbb, &key, truncated_arr);
+    const auto pron_data = CreateJapanesePronunciationListDataFb(
+        fbb, valid_pron_trie.ToFlatBuffer(fbb), shrunk);
+    fbb.Finish(CreateHamlexJapaneseLexiconDataFb(fbb, elt, pron_data));
+    const auto* root = flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
+        fbb.GetBufferPointer());
+    ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexiconData lexicon_data,
+                              HamlexJapaneseLexiconData::From(root));
+    EXPECT_THAT(lexicon_data.Validate(),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("shrunk_array")));
+  }
+}
+
+TEST(HamlexJapaneseLexiconTest, RejectsEntryListOffsetsMissingOnesIndex) {
+  subako_nlp::hamlex::TrieBuilder trie_builder;
+  trie_builder.Add("日");
+  const auto spelling_trie = std::move(trie_builder).Build();
+
+  subako_nlp::hamlex::TrieBuilder pron_trie_builder;
+  pron_trie_builder.Add("にち");
+  const auto pron_trie = std::move(pron_trie_builder).Build();
+
+  elias_fano::Encoder2 offsets_encoder(elias_fano::Options::NONE);
+  for (uint32_t i = 0; i <= elias_fano::Options::kMaxBitsNoIndex; ++i) {
+    ASSERT_TRUE(offsets_encoder.Append(0));
+  }
+  ABSL_ASSERT_OK_AND_ASSIGN(const std::string encoded_offsets,
+                            offsets_encoder.FinalizeToStr());
+
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto trie_vec = spelling_trie.ToFlatBuffer(fbb);
+  const auto data_vec = fbb.CreateVector(std::vector<uint8_t>{});
+  fbb.ForceVectorAlignment(encoded_offsets.size(), sizeof(uint8_t), 8);
+  const auto offsets_vec =
+      fbb.CreateVector(reinterpret_cast<const uint8_t*>(encoded_offsets.data()),
+                       encoded_offsets.size());
+  const auto elt = subako_nlp::hamlex::CreateEntryListTrieFb(
+      fbb, trie_vec, data_vec, offsets_vec);
+  subako_nlp::hamlex::ShrunkArrayFbKey zero_key;
+  const auto shrunk = subako_nlp::hamlex::CreateShrunkArrayFb(fbb, &zero_key);
+  const auto pron_data = CreateJapanesePronunciationListDataFb(
+      fbb, pron_trie.ToFlatBuffer(fbb), shrunk);
+  fbb.Finish(CreateHamlexJapaneseLexiconDataFb(fbb, elt, pron_data));
+  const auto* root =
+      flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(fbb.GetBufferPointer());
+  EXPECT_THAT(HamlexJapaneseLexiconData::From(root),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("missing required Elias-Fano index flags")));
+}
+
+TEST(HamlexJapaneseLexiconTest, EntriesIteratorStopsWhenEntryCountMismatches) {
+  // Build a lexicon where `entry_list_trie` encodes 1 entry (empty slice =
+  // 1 default entry with mask 0) while `pronunciation_data` encodes 2
+  // pronunciations separated by kJapanesePronunciationEntrySeparator.
+  subako_nlp::hamlex::TrieBuilder trie_builder;
+  trie_builder.Add("日");
+  const auto spelling_trie = std::move(trie_builder).Build();
+
+  subako_nlp::hamlex::TrieBuilder pron_trie_builder;
+  pron_trie_builder.Add(
+      std::string("にち") +
+      static_cast<char>(kJapanesePronunciationEntrySeparator) + "ひ");
+  const auto pron_trie = std::move(pron_trie_builder).Build();
+
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto elt = subako_nlp::hamlex::CreateEntryListTrieFb(
+      fbb, spelling_trie.ToFlatBuffer(fbb),
+      fbb.CreateVector(std::vector<uint8_t>{}),
+      subako_nlp::hamlex::BuildListOffsets({0, 0}).ToFlatBuffer(fbb));
+  subako_nlp::hamlex::ShrunkArrayFbKey zero_key;
+  const auto shrunk = subako_nlp::hamlex::CreateShrunkArrayFb(fbb, &zero_key);
+  const auto pron_data = CreateJapanesePronunciationListDataFb(
+      fbb, pron_trie.ToFlatBuffer(fbb), shrunk);
+  fbb.Finish(CreateHamlexJapaneseLexiconDataFb(fbb, elt, pron_data));
+  const auto* root =
+      flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(fbb.GetBufferPointer());
+  ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexicon lexicon,
+                            HamlexJapaneseLexicon::From(root));
+  ABSL_EXPECT_OK(lexicon.Validate());
+
+  int count = 0;
+  for (const HamlexJapaneseLexicon::Entry& entry : lexicon["日"]) {
+    (void)entry;
+    ++count;
+  }
+  EXPECT_EQ(count, 1);
+
+  // Leading entry separator yields an empty pronunciation part; Contains()
+  // must skip it safely instead of hitting DCHECK(!AtEnd()).
+  {
+    std::string encoded_nichi;
+    absl::string_view rem = "にち";
+    while (!rem.empty()) {
+      ABSL_ASSERT_OK_AND_ASSIGN(const uint8_t code,
+                                ToJapanesePronunciationSymbolCode(rem));
+      encoded_nichi.push_back(static_cast<char>(code));
+    }
+    subako_nlp::hamlex::TrieBuilder empty_part_pron_builder;
+    empty_part_pron_builder.Add(
+        std::string(1,
+                    static_cast<char>(kJapanesePronunciationEntrySeparator)) +
+        encoded_nichi);
+    const auto empty_part_pron_trie =
+        std::move(empty_part_pron_builder).Build();
+    flatbuffers::FlatBufferBuilder fbb2;
+    const auto elt2 = subako_nlp::hamlex::CreateEntryListTrieFb(
+        fbb2, spelling_trie.ToFlatBuffer(fbb2),
+        fbb2.CreateVector(std::vector<uint8_t>{}),
+        subako_nlp::hamlex::BuildListOffsets({0, 0}).ToFlatBuffer(fbb2));
+    const auto shrunk2 =
+        subako_nlp::hamlex::CreateShrunkArrayFb(fbb2, &zero_key);
+    const auto pron_data2 = CreateJapanesePronunciationListDataFb(
+        fbb2, empty_part_pron_trie.ToFlatBuffer(fbb2), shrunk2);
+    fbb2.Finish(CreateHamlexJapaneseLexiconDataFb(fbb2, elt2, pron_data2));
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        const HamlexJapaneseLexicon lexicon2,
+        HamlexJapaneseLexicon::From(
+            flatbuffers::GetRoot<HamlexJapaneseLexiconDataFb>(
+                fbb2.GetBufferPointer())));
+    EXPECT_TRUE(lexicon2.Contains("日", "にち"));
+    EXPECT_FALSE(lexicon2.Contains("日", "ひ"));
   }
 }
 

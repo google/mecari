@@ -111,13 +111,18 @@ class HamlexJapaneseLexicon {
     }
 
     bool operator==(const EntriesIterator& other) const {
-      return pronunciations_iterator_ == other.pronunciations_iterator_;
+      if (AtEnd() && other.AtEnd()) return true;
+      if (AtEnd() != other.AtEnd()) return false;
+      return entries_iterator_ == other.entries_iterator_ &&
+             pronunciations_iterator_ == other.pronunciations_iterator_;
     }
     bool operator!=(const EntriesIterator& other) const {
       return !(*this == other);
     }
 
-    bool AtEnd() const { return entries_iterator_.AtEnd(); }
+    bool AtEnd() const {
+      return entries_iterator_.AtEnd() || pronunciations_iterator_.AtEnd();
+    }
 
    private:
     void Decode() {
@@ -161,6 +166,9 @@ class HamlexJapaneseLexicon {
 
     EntriesIterator end() const { return EntriesIterator{}; }
 
+    // Reflects `prons_` only; if encoded entry counts disagree or `Decode()`
+    // returned an empty decoder, `size()` is an upper bound and `empty()` may
+    // be false even when iteration yields no elements.
     bool empty() const { return prons_.empty(); }
     size_t size() const { return prons_.size(); }
 
@@ -189,6 +197,10 @@ class HamlexJapaneseLexicon {
     Entries operator*() {
       auto [spelling, entry_list_decoder] = *iterator;
       const subako_nlp::hamlex::Trie::Id id = entry_list_decoder.id();
+      if (id >= lexicon->size() ||
+          entry_list_decoder.begin() == entry_list_decoder.end()) {
+        return Entries{std::string(spelling), EntriesIteratorRange{}};
+      }
       return Entries{std::string(spelling),
                      EntriesIteratorRange{std::move(entry_list_decoder),
                                           lexicon->data_.pronunciations()[id]}};
@@ -249,48 +261,49 @@ class HamlexJapaneseLexicon {
     friend class HamlexJapaneseLexicon;
   };
 
-  using ValidationMode = HamlexJapaneseLexiconData::ValidationMode;
-
   // `fb` must not be null and must outlive the result.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`;
-  // O(entry_list_offsets bytes + entry_list_data bytes + num_spellings) time
-  // with O(1) extra space for `ValidationMode::kFull`.
+  // Complexity: O(1) in lexicon size. Call `Validate()` for full linear
+  // validation of untrusted models.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      const HamlexJapaneseLexiconDataFb* fb,
-      ValidationMode validation = ValidationMode::kBasic);
+      const HamlexJapaneseLexiconDataFb* fb);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
   // correct identifier.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`
-  // (`flatbuffers::Verifier` checks `[ubyte]` vector bounds in O(1)); linear in
-  // payload bytes and spellings for `ValidationMode::kFull`.
-  static absl::StatusOr<HamlexJapaneseLexicon> From(
-      std::string&& data, ValidationMode validation = ValidationMode::kBasic);
+  // Complexity: O(1) in lexicon size (`flatbuffers::Verifier` checks `[ubyte]`
+  // vector bounds in O(1)). Call `Validate()` for full linear validation of
+  // untrusted models.
+  static absl::StatusOr<HamlexJapaneseLexicon> From(std::string&& data);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
   // correct identifier.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`; linear in
-  // payload bytes and spellings for `ValidationMode::kFull`.
+  // Complexity: O(1) in lexicon size. Call `Validate()` for full linear
+  // validation of untrusted models.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      std::unique_ptr<std::string> data,
-      ValidationMode validation = ValidationMode::kBasic);
+      std::unique_ptr<std::string> data);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` with the correct
   // identifier.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`; linear in
-  // payload bytes and spellings for `ValidationMode::kFull`.
+  // Complexity: O(1) in lexicon size. Call `Validate()` for full linear
+  // validation of untrusted models.
   static absl::StatusOr<HamlexJapaneseLexicon> From(
-      flatbuffers::DetachedBuffer&& data,
-      ValidationMode validation = ValidationMode::kBasic);
+      flatbuffers::DetachedBuffer&& data);
 
   explicit HamlexJapaneseLexicon(
       HamlexJapaneseLexiconData&& data,
       std::optional<Storage>&& storage = std::nullopt)
       : data_(std::move(data)), storage_(std::move(storage)) {}
+
+  // Runs full linear validation of the lexicon payload (Elias-Fano offsets,
+  // entry-list slices, `ShrunkArray` bounds, and spelling-to-pronunciation
+  // indices).
+  //
+  // Complexity: O(entry_list_offsets bytes + entry_list_data bytes +
+  // num_spellings) time, O(1) extra space.
+  absl::Status Validate() const { return data_.Validate(); }
 
   // Search for spellings that are prefixes of the given query.
   QueryResults PrefixSearch(absl::string_view query) const {
@@ -312,6 +325,9 @@ class HamlexJapaneseLexicon {
       return EntriesIteratorRange{};
     }
     const subako_nlp::hamlex::Trie::Id id = entries->id();
+    if (id >= size() || entries->begin() == entries->end()) {
+      return EntriesIteratorRange{};
+    }
     return EntriesIteratorRange{*std::move(entries),
                                 data_.pronunciations()[id]};
   }

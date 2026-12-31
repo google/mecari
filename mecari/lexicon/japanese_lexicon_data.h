@@ -19,6 +19,7 @@
 #include <optional>
 #include <utility>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "mecari/lexicon/field_decoders/japanese_mecab_context_info_decoder.h"
@@ -52,45 +53,38 @@ class HamlexJapaneseLexiconData {
       subako_nlp::hamlex::FieldDecoder<kMecabContextInfoId,
                                        JapaneseMecabContextInfoDecoder>>;
 
-  // Controls how thoroughly `From()` validates the serialized lexicon payload.
-  enum class ValidationMode {
-    // Runs O(1) structural checks: null pointers, alignment, FlatBuffer bounds,
-    // non-empty tries, and Elias-Fano header bounds (version, index flags,
-    // count, min bytes, max offset). Suitable for trusted models at startup.
-    kBasic,
-    // Runs `kBasic` checks plus linear payload scans over `entry_list_offsets`
-    // (`elias_fano::Validate`), every `entry_list_data` slice and deduplicating
-    // reference, and every `spelling_to_trie_index` entry.
-    // O(entry_list_offsets bytes + entry_list_data bytes + num_spellings) time,
-    // O(1) extra space. Does not validate internal Marisa bitvector/cache
-    // invariants, `ShrunkArray` buffer bounds, or per-spelling entry-count
-    // parity with `pronunciation_data`.
-    kFull,
-  };
-
+  // Runs O(1) structural checks (null pointers, alignment, FlatBuffer bounds,
+  // Marisa trie header/depth/section invariants, non-empty pronunciation trie,
+  // `ShrunkArray` decode-key/header invariants, and Elias-Fano header bounds)
+  // without scanning payload entries. Call `Validate()` for full linear
+  // validation of untrusted models.
+  //
   // `data` must not be nullptr and must outlive this
   // `HamlexJapaneseLexiconData`.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic` (maps Marisa
-  // trie metadata and validates FlatBuffer/Elias-Fano headers without scanning
-  // entries); O(entry_list_offsets bytes + entry_list_data bytes +
-  // num_spellings) time with O(1) extra space for `ValidationMode::kFull`.
+  // Complexity: O(1) in lexicon size.
   static absl::StatusOr<HamlexJapaneseLexiconData> From(
-      const HamlexJapaneseLexiconDataFb* data,
-      ValidationMode validation = ValidationMode::kBasic);
+      const HamlexJapaneseLexiconDataFb* data);
 
   // `data` must contain a `HamlexJapaneseLexiconDataFb` flatbuffer with the
-  // correct identifier.
+  // correct identifier. `data` must outlive this `HamlexJapaneseLexiconData`.
   //
-  // `data` must outlive this `HamlexJapaneseLexiconData`.
+  // Complexity: O(1) in lexicon size (`flatbuffers::Verifier` checks `[ubyte]`
+  // vector bounds in O(1) without scanning payload bytes). Call `Validate()`
+  // for full linear validation of untrusted models.
+  static absl::StatusOr<HamlexJapaneseLexiconData> From(absl::string_view data);
+
+  // Validates payload invariants thoroughly: runs `elias_fano::Validate()` on
+  // `entry_list_offsets`, scans every `entry_list_data` slice and deduplicating
+  // reference, validates `ShrunkArray` buffer/descriptor/lexicon-3 bounds for
+  // `spelling_to_trie_index`, and verifies every spelling's pronunciation trie
+  // index.
   //
-  // Complexity: O(1) in lexicon size for `ValidationMode::kBasic`
-  // (`flatbuffers::Verifier` checks `[ubyte]` vector bounds in O(1) without
-  // scanning payload bytes); linear in payload bytes and spellings for
-  // `ValidationMode::kFull`.
-  static absl::StatusOr<HamlexJapaneseLexiconData> From(
-      absl::string_view data,
-      ValidationMode validation = ValidationMode::kBasic);
+  // Complexity: O(entry_list_offsets bytes + entry_list_data bytes +
+  // num_spellings) time, O(1) extra space. Does not scan internal Marisa
+  // bitvector bits/cache entries or check per-spelling entry-count parity with
+  // `pronunciation_data`.
+  absl::Status Validate() const;
 
   const subako_nlp::hamlex::EntryListTrie<FieldsDecoder>& entries() const {
     return entry_list_trie_;
@@ -103,11 +97,14 @@ class HamlexJapaneseLexiconData {
 
  private:
   HamlexJapaneseLexiconData(
+      const HamlexJapaneseLexiconDataFb* data,
       subako_nlp::hamlex::EntryListTrie<FieldsDecoder>&& entry_list_trie,
       std::optional<JapanesePronunciationListData>&& pronunciations)
-      : entry_list_trie_(std::move(entry_list_trie)),
+      : data_(data),
+        entry_list_trie_(std::move(entry_list_trie)),
         pronunciations_(std::move(pronunciations)) {}
 
+  const HamlexJapaneseLexiconDataFb* data_;
   subako_nlp::hamlex::EntryListTrie<FieldsDecoder> entry_list_trie_;
   std::optional<JapanesePronunciationListData> pronunciations_;
 };

@@ -82,6 +82,34 @@ furigana, and `tenji` models produce Braille-compatible readings (used by the
 The output of all these models is Hiragana (mecari/japanese_util.h provides a
 `mecari::japanese_util::ToKatakana` function for conversion).
 
+### Validating Untrusted Models
+
+Passing the buffer size to `BuildFromRoot()` verifies FlatBuffer framing and
+headers (and eagerly validates embedded foreign-to-kana data, v2 pitch-accent
+scorer keys, and lookup caches used during construction) while avoiding scans of
+the remaining memory-mapped dictionary and node-scorer payloads. When loading an
+untrusted model file, call `Validate()` before constructing the analyzer to
+check those remaining Elias-Fano tables and payloads (about 100 ms depending on
+model size and hardware):
+
+```cpp
+// Use OwnedJapaneseAnalyzerLinearPronOnlyResources with
+// JapaneseAnalyzerLinearPronOnly<JapaneseLatticeMecariPronOnly> for
+// pron-only / tenji models.
+auto resources = mecari::OwnedJapaneseAnalyzerLinearResources::BuildFromRoot(
+    model_data, model_size);
+if (!resources.ok()) return resources.status();
+if (absl::Status status = resources->Validate(); !status.ok()) return status;
+
+mecari::JapaneseAnalyzerLinear<mecari::JapaneseLatticeMecari> analyzer(
+    *std::move(resources));
+```
+
+Note that `Validate()` does not re-verify outer FlatBuffer framing (use the
+sized `BuildFromRoot()` overload) or internal Marisa trie bitvectors and trie
+caches; adversarially crafted models still require authenticity checks or
+sandboxing.
+
 ### Auxiliary models
 
 The following auxiliary models are also released:

@@ -16,38 +16,79 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 
 #include "absl/algorithm/container.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "flatbuffers/string.h"
 #include "marisa/agent.h"
 #include "marisa/trie.h"
 #include "mecari/japanese_pron_and_lex_accent.h"
 #include "mecari/semiotic/japanese_monetary_data/japanese_monetary_data.lite.fbs.h"
+#include "subako_nlp/hamlex/marisa_trie_map.h"
 
 namespace mecari {
 
 namespace {
 
-#ifdef __ANDROID__
-constexpr std::uintptr_t kRequiredTrieAlignment = 4;
-#else
-constexpr std::uintptr_t kRequiredTrieAlignment = 8;
-#endif
-
 // Implementation of `str->string_view()` for Abseil string views.
 absl::string_view FbStrView(const flatbuffers::String* str) {
   if (str == nullptr) return {};
   return absl::string_view(str->c_str(), str->size());
+}
+
+// Matches `LexicalAccentTypes::kMaxValue` in `base_japanese_node.h`.
+constexpr std::uint32_t kMaxLexicalAccent = 31;
+constexpr std::size_t kMaxSubNodeTextLen =
+    std::numeric_limits<std::uint16_t>::max();
+
+absl::Status ValidateOptionalPronString(
+    const flatbuffers::String* pron_str,
+    absl::flat_hash_set<const void*>& seen) {
+  if (pron_str == nullptr || !seen.insert(pron_str).second) {
+    return absl::OkStatus();
+  }
+  std::size_t num_parts = 0;
+  for (const absl::string_view part :
+       absl::StrSplit(FbStrView(pron_str), ' ', absl::SkipEmpty())) {
+    if (part.size() > kMaxSubNodeTextLen) {
+      return absl::InvalidArgumentError(
+          "JapaneseMonetaryDataBuffer currency pronunciation exceeds maximum "
+          "length.");
+    }
+    const auto underscore_pos = part.find('_');
+    if (underscore_pos != absl::string_view::npos) {
+      std::uint32_t lex_accent = 0;
+      if (underscore_pos == 0 ||
+          !absl::SimpleAtoi(part.substr(underscore_pos + 1), &lex_accent) ||
+          lex_accent > kMaxLexicalAccent) {
+        return absl::InvalidArgumentError(
+            "JapaneseMonetaryDataBuffer currency has invalid accent in "
+            "pronunciation.");
+      }
+    }
+    ++num_parts;
+  }
+  if (num_parts == 0) {
+    return absl::InvalidArgumentError(
+        "JapaneseMonetaryDataBuffer currency has empty pronunciation string.");
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -64,16 +105,25 @@ absl::StatusOr<JapaneseMonetaryData> JapaneseMonetaryData::From(
     return absl::InvalidArgumentError(
         "JapaneseMonetaryDataBuffer is missing required fields.");
   }
-  if (reinterpret_cast<std::uintptr_t>(data->symbols_trie()->data()) %
-              kRequiredTrieAlignment !=
-          0 ||
-      reinterpret_cast<std::uintptr_t>(data->reverse_symbols_trie()->data()) %
-              kRequiredTrieAlignment !=
-          0) {
-    return absl::InvalidArgumentError(
-        "JapaneseMonetaryDataBuffer trie data is not properly aligned.");
-  }
   const std::size_t num_currencies = data->currencies()->size();
+  absl::flat_hash_set<const void*> seen;
+  for (const CurrencyInfo* currency : *data->currencies()) {
+    if (currency == nullptr || currency->iso4217_code() == nullptr ||
+        currency->iso4217_code()->empty()) {
+      return absl::InvalidArgumentError(
+          "JapaneseMonetaryDataBuffer.currencies has missing or empty "
+          "iso4217_code.");
+    }
+    if (!seen.insert(currency).second) continue;
+    ABSL_RETURN_IF_ERROR(
+        ValidateOptionalPronString(currency->unit_pron_with_country(), seen));
+    ABSL_RETURN_IF_ERROR(ValidateOptionalPronString(
+        currency->unit_pron_without_country(), seen));
+    ABSL_RETURN_IF_ERROR(ValidateOptionalPronString(
+        currency->subunit_pron_with_country(), seen));
+    ABSL_RETURN_IF_ERROR(ValidateOptionalPronString(
+        currency->subunit_pron_without_country(), seen));
+  }
   for (const CurrencySymbol* sym : *data->symbols()) {
     if (sym->currency_info_index() >= num_currencies) {
       return absl::InvalidArgumentError(
@@ -88,18 +138,30 @@ absl::StatusOr<JapaneseMonetaryData> JapaneseMonetaryData::From(
           "currency_info_index.");
     }
   }
-  JapaneseMonetaryData result(data);
-  if (data->symbols()->size() < result.symbols_trie_->size()) {
+  ABSL_ASSIGN_OR_RETURN(
+      marisa::Trie symbols_trie,
+      subako_nlp::hamlex::MapMarisaTrie(absl::MakeSpan(
+          data->symbols_trie()->data(), data->symbols_trie()->size())));
+  ABSL_ASSIGN_OR_RETURN(marisa::Trie reverse_symbols_trie,
+                        subako_nlp::hamlex::MapMarisaTrie(absl::MakeSpan(
+                            data->reverse_symbols_trie()->data(),
+                            data->reverse_symbols_trie()->size())));
+  if (data->symbols()->size() < symbols_trie.size()) {
     return absl::InvalidArgumentError(
         "JapaneseMonetaryDataBuffer.symbols has fewer entries than "
         "symbols_trie.");
   }
-  if (data->reverse_symbols()->size() < result.reverse_symbols_trie_->size()) {
+  if (data->reverse_symbols()->size() < reverse_symbols_trie.size()) {
     return absl::InvalidArgumentError(
         "JapaneseMonetaryDataBuffer.reverse_symbols has fewer entries than "
         "reverse_symbols_trie.");
   }
-  return result;
+  auto symbols_trie_ptr =
+      std::make_unique<marisa::Trie>(std::move(symbols_trie));
+  auto reverse_symbols_trie_ptr =
+      std::make_unique<marisa::Trie>(std::move(reverse_symbols_trie));
+  return JapaneseMonetaryData(data, symbols_trie_ptr.release(),
+                              reverse_symbols_trie_ptr.release());
 }
 
 JapaneseMonetaryData::JapaneseMonetaryData(
@@ -140,7 +202,9 @@ JapaneseMonetaryData::FindBySymbol(absl::string_view symbol) const {
   marisa::Agent agent;
   agent.set_query(symbol.data(), symbol.size());
   if (!symbols_trie_->lookup(agent)) return std::nullopt;
-  const auto* symbol_info = data_->symbols()->Get(agent.key().id());
+  const std::size_t id = agent.key().id();
+  if (id >= data_->symbols()->size()) return std::nullopt;
+  const auto* symbol_info = data_->symbols()->Get(id);
   auto* currency_info =
       data_->currencies()->Get(symbol_info->currency_info_index());
   return SymbolInfo{symbol, *currency_info, symbol_info->verbalization_type()};
@@ -162,7 +226,9 @@ absl::InlinedVector<PronAndLexAccent, 4> JapaneseMonetaryData::GetVerbalization(
             PronAndLexAccent{part.substr(0, underscore_pos),
                              static_cast<std::uint8_t>(lex_accent)});
       } else {
-        LOG(DFATAL) << "Invalid accent in: " << pron_str;
+        LOG(WARNING) << "Invalid accent in: "
+                     << absl::Utf8SafeCHexEscape(
+                            FbStrView(pron_str).substr(0, 128));
       }
     }
   }
@@ -172,7 +238,7 @@ absl::InlinedVector<PronAndLexAccent, 4> JapaneseMonetaryData::GetVerbalization(
 std::optional<JapaneseMonetaryData::SymbolInfo>
 JapaneseMonetaryData::LongestSymbolPrefix(absl::string_view str) const {
   std::size_t max_len = 0;
-  std::uint32_t max_len_id;
+  std::uint32_t max_len_id = 0;
   {
     marisa::Agent agent;
     agent.set_query(str.data(), str.size());
@@ -183,7 +249,9 @@ JapaneseMonetaryData::LongestSymbolPrefix(absl::string_view str) const {
       }
     }
   }
-  if (max_len == 0) return std::nullopt;
+  if (max_len == 0 || max_len_id >= data_->symbols()->size()) {
+    return std::nullopt;
+  }
 
   const auto* symbol_info = data_->symbols()->Get(max_len_id);
   auto* currency_info =
@@ -200,7 +268,7 @@ JapaneseMonetaryData::LongestSymbolSuffix(absl::string_view str) const {
   absl::c_reverse(reverse_str);
 
   std::size_t max_len = 0;
-  std::uint32_t max_len_id;
+  std::uint32_t max_len_id = 0;
   {
     marisa::Agent agent;
     agent.set_query(reverse_str.data(), reverse_str.size());
@@ -211,7 +279,9 @@ JapaneseMonetaryData::LongestSymbolSuffix(absl::string_view str) const {
       }
     }
   }
-  if (max_len == 0) return std::nullopt;
+  if (max_len == 0 || max_len_id >= data_->reverse_symbols()->size()) {
+    return std::nullopt;
+  }
 
   const auto* symbol_info = data_->reverse_symbols()->Get(max_len_id);
   auto* currency_info =

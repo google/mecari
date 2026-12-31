@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -35,6 +36,7 @@
 #include "mecari/subnodes_iterator.h"
 #include "protobuf-matchers/protocol-buffer-matchers.h"
 #include "subako_nlp/structured_perceptron/feature_indexer.lite.fbs.h"
+#include "subako_nlp/structured_perceptron/feature_indexer_build.h"
 #include "subako_nlp/structured_perceptron/mutable_feature_indexer.h"
 
 namespace mecari {
@@ -211,6 +213,88 @@ TEST(JapaneseAccentFeatureExtractorTest,
         }
       }
     }
+  }
+}
+
+TEST(JapaneseAccentFeatureExtractorTest,
+     RejectsCorruptedKeysBeforeEdgeCacheAndInValidate) {
+  std::vector<std::uint32_t> keys;
+  std::vector<float> weights;
+  for (std::uint32_t i = 0; i < 400; ++i) {
+    keys.push_back(i * 19 + 1);
+    weights.push_back(1.0f);
+  }
+  flatbuffers::FlatBufferBuilder valid_fbb;
+  const auto valid_keys_off = subako_nlp::BuildFeatureKeysData(keys, valid_fbb);
+  const auto valid_weights_off = subako_nlp::CreateFeatureWeightsFloats(
+                                     valid_fbb, valid_fbb.CreateVector(weights))
+                                     .Union();
+  valid_fbb.Finish(subako_nlp::CreateFeatureIndexerData(
+      valid_fbb, valid_keys_off,
+      subako_nlp::FeatureWeightsData::FeatureWeightsFloats, valid_weights_off,
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32));
+  const auto* valid_fi = flatbuffers::GetRoot<subako_nlp::FeatureIndexerData>(
+      valid_fbb.GetBufferPointer());
+
+  std::vector<std::uint8_t> corrupted_keys(valid_fi->keys()->begin(),
+                                           valid_fi->keys()->end());
+  ASSERT_GT(corrupted_keys.size(), 16u);
+  for (std::size_t i = 10; i < corrupted_keys.size(); ++i) {
+    corrupted_keys[i] = 0;
+  }
+
+  // Latest version validates keys before BuildEdgeWeightCache queries them.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto fi_off = subako_nlp::CreateFeatureIndexerData(
+        fbb, fbb.CreateVector(corrupted_keys),
+        subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+        subako_nlp::CreateFeatureWeightsFloats(fbb, fbb.CreateVector(weights))
+            .Union(),
+        subako_nlp::FeatureIndexerHashFunction::XXHASH32);
+    const auto cfg_off = CreateJapaneseAccentFeatureExtractorConfig(
+        fbb, JapaneseAccentFeatureExtractor::kLatestVersion);
+    fbb.Finish(CreateJapaneseAccentFeatureExtractorData(fbb, cfg_off, fi_off));
+    JapaneseAccentFeatureExtractor fe(
+        flatbuffers::GetRoot<JapaneseAccentFeatureExtractorData>(
+            fbb.GetBufferPointer()),
+        /*suffix_word_verbalizer=*/nullptr);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Older version skips edge cache during construction, but Validate() catches
+  // the corrupted Elias-Fano keys.
+  {
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto fi_off = subako_nlp::CreateFeatureIndexerData(
+        fbb, fbb.CreateVector(corrupted_keys),
+        subako_nlp::FeatureWeightsData::FeatureWeightsFloats,
+        subako_nlp::CreateFeatureWeightsFloats(fbb, fbb.CreateVector(weights))
+            .Union(),
+        subako_nlp::FeatureIndexerHashFunction::XXHASH32);
+    const auto cfg_off =
+        CreateJapaneseAccentFeatureExtractorConfig(fbb, /*version=*/1);
+    fbb.Finish(CreateJapaneseAccentFeatureExtractorData(fbb, cfg_off, fi_off));
+    JapaneseAccentFeatureExtractor fe(
+        flatbuffers::GetRoot<JapaneseAccentFeatureExtractorData>(
+            fbb.GetBufferPointer()),
+        /*suffix_word_verbalizer=*/nullptr);
+    ABSL_EXPECT_OK(fe.status());
+    EXPECT_THAT(fe.Validate(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Non-owning constructor with null config reports non-OK status().
+  {
+    subako_nlp::MutableFeatureIndexer mutable_fi(
+        subako_nlp::FeatureIndexerHashFunction::XXHASH32);
+    JapaneseAccentFeatureExtractor fe(&mutable_fi, /*config=*/nullptr,
+                                      /*suffix_word_verbalizer=*/nullptr);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+    EXPECT_THAT(fe.Validate(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
   }
 }
 

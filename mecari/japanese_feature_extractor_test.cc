@@ -14,6 +14,7 @@
 
 #include "mecari/japanese_feature_extractor.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
@@ -23,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/escaping.h"
 #include "absl/strings/string_view.h"
@@ -36,6 +38,7 @@
 #include "marisa/base.h"
 #include "marisa/iostream.h"
 #include "marisa/keyset.h"
+#include "mecari/japanese_feature_extractor.lite.fbs.h"
 #include "mecari/japanese_feature_extractor_config.lite.fbs.h"
 #include "mecari/japanese_lattice_mecari.h"
 #include "mecari/japanese_node_mecari.h"
@@ -270,6 +273,102 @@ TEST(JapaneseFeatureExtractorTest, ContextLetterFeatures) {
                 DebugFeatureVectorKeysEq({"LEFT_LETTER:市/5/",
                                           "LEFT_LETTER_CATEGORY:C/5/",
                                           "RIGHT_LETTER_CATEGORY:G/5/"}));
+  }
+}
+
+TEST(JapaneseFeatureExtractorTest, RejectsInvalidConfigAndCorruptDashTrie) {
+  subako_nlp::MutableFeatureIndexer fi{
+      subako_nlp::FeatureIndexerHashFunction::XXHASH32};
+
+  // Null data / null config / null feature_indexer.
+  EXPECT_THAT(JapaneseFeatureExtractor(
+                  static_cast<const JapaneseFeatureExtractorData*>(nullptr))
+                  .status(),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(JapaneseFeatureExtractor(&fi, nullptr).status(),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  {
+    flatbuffers::FlatBufferBuilder config_fbb;
+    const auto* fe_config = flatbuffers::GetTemporaryPointer(
+        config_fbb,
+        CreateJapaneseFeatureExtractorConfig(config_fbb,
+                                             /*left_context_width=*/2,
+                                             /*salient_dash_tokens_trie=*/0,
+                                             /*version=*/1));
+    JapaneseFeatureExtractor fe(nullptr, fe_config);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+    fe.set_feature_indexer(&fi);
+    ABSL_EXPECT_OK(fe.status());
+  }
+
+  // Corrupt salient_dash_tokens_trie bytes.
+  {
+    flatbuffers::FlatBufferBuilder config_fbb;
+    config_fbb.ForceVectorAlignment(16, sizeof(std::uint8_t), 8);
+    const auto bad_trie =
+        config_fbb.CreateVector(std::vector<std::uint8_t>(16, 0xAB));
+    const auto* fe_config = flatbuffers::GetTemporaryPointer(
+        config_fbb,
+        CreateJapaneseFeatureExtractorConfig(
+            config_fbb, /*left_context_width=*/2, bad_trie, /*version=*/1));
+    JapaneseFeatureExtractor fe(&fi, fe_config);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+    // Status is preserved across move construction.
+    JapaneseFeatureExtractor moved(std::move(fe));
+    EXPECT_THAT(moved.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+#ifndef __ANDROID__
+  // Misaligned salient_dash_tokens_trie.
+  {
+    flatbuffers::FlatBufferBuilder config_fbb;
+    config_fbb.Finish(CreateJapaneseFeatureExtractorConfig(
+        config_fbb, /*left_context_width=*/2,
+        /*salient_dash_tokens_trie=*/BuildTrie(&config_fbb, {"市"}),
+        /*version=*/1));
+    std::vector<std::uint64_t> storage((config_fbb.GetSize() + 4 + 7) / 8, 0);
+    auto* unaligned_base = reinterpret_cast<std::uint8_t*>(storage.data()) + 4;
+    std::copy(config_fbb.GetBufferPointer(),
+              config_fbb.GetBufferPointer() + config_fbb.GetSize(),
+              unaligned_base);
+    const auto* misaligned_config =
+        flatbuffers::GetRoot<JapaneseFeatureExtractorConfig>(unaligned_base);
+    JapaneseFeatureExtractor fe(&fi, misaligned_config);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+#endif
+
+  // Excessive left_context_width is rejected.
+  {
+    flatbuffers::FlatBufferBuilder config_fbb;
+    const auto* fe_config = flatbuffers::GetTemporaryPointer(
+        config_fbb, CreateJapaneseFeatureExtractorConfig(
+                        config_fbb, /*left_context_width=*/2000000000u,
+                        /*salient_dash_tokens_trie=*/0, /*version=*/3));
+    JapaneseFeatureExtractor fe(&fi, fe_config);
+    EXPECT_THAT(fe.status(),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  // Max allowed left_context_width succeeds on node at begin == 0 without
+  // underflow.
+  {
+    JapaneseLatticeMecari lattice;
+    ABSL_ASSERT_OK(lattice.SetText("あい"));
+    flatbuffers::FlatBufferBuilder config_fbb;
+    const auto* fe_config = flatbuffers::GetTemporaryPointer(
+        config_fbb, CreateJapaneseFeatureExtractorConfig(
+                        config_fbb, /*left_context_width=*/64u,
+                        /*salient_dash_tokens_trie=*/0, /*version=*/3));
+    JapaneseFeatureExtractor fe(&fi, fe_config);
+    ABSL_ASSERT_OK(fe.status());
+    const auto analysis = fe.AnalyzeLattice(&lattice);
+    auto* node = lattice.Insert(0, 1);
+    ABSL_EXPECT_OK(fe.PopulateFeatureVector(analysis, &lattice, node));
   }
 }
 

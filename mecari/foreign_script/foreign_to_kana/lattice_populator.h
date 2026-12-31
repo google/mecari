@@ -68,6 +68,7 @@ absl::Status PopulateLattice(
     const int begin_cp = lattice.text().utf8_to_code_point_index(begin_byte);
     const absl::string_view remaining = text.substr(begin_byte);
     for (const auto [key, id] : vocabulary.PrefixSearch(remaining)) {
+      if (key.empty()) continue;
       const size_t end_byte = begin_byte + key.size();
       if (end_byte <= text.size() && boundaries[end_byte]) {
         const int end_cp = lattice.text().utf8_to_code_point_index(end_byte);

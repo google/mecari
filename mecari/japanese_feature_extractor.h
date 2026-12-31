@@ -30,6 +30,7 @@
 #include "absl/container/inlined_vector.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -48,6 +49,7 @@
 #include "mecari/semiotic/url_matcher.h"
 #include "mecari/substring_distances.h"
 #include "mecari/text.h"
+#include "subako_nlp/hamlex/marisa_trie_map.h"
 #include "subako_nlp/structured_perceptron/feature.h"
 #include "subako_nlp/structured_perceptron/feature_indexer.h"
 
@@ -74,6 +76,8 @@ class JapaneseFeatureExtractor {
         feature_indexer_(other.feature_indexer_),
         config_(other.config_),
         version_(other.version_),
+        collect_only_(other.collect_only_),
+        status_(std::move(other.status_)),
         salient_dash_tokens_(std::move(other.salient_dash_tokens_)) {
     if (owned_feature_indexer_ != nullptr)
       feature_indexer_ = owned_feature_indexer_.get();
@@ -81,10 +85,12 @@ class JapaneseFeatureExtractor {
 
   explicit JapaneseFeatureExtractor(const JapaneseFeatureExtractorData* data)
       : owned_feature_indexer_(
-            subako_nlp::FeatureIndexer::New(data->indexer())),
+            data != nullptr && data->indexer() != nullptr
+                ? subako_nlp::FeatureIndexer::New(data->indexer())
+                : nullptr),
         feature_indexer_(owned_feature_indexer_.get()),
-        config_(data->config()),
-        version_(config_->version()) {
+        config_(data != nullptr ? data->config() : nullptr),
+        version_(config_ != nullptr ? config_->version() : 0) {
     Init();
   }
   explicit JapaneseFeatureExtractor(
@@ -92,12 +98,30 @@ class JapaneseFeatureExtractor {
       const JapaneseFeatureExtractorConfig* config)
       : feature_indexer_(feature_indexer),
         config_(config),
-        version_(config->version()) {
+        version_(config != nullptr ? config->version() : 0) {
     Init();
   }
   virtual ~JapaneseFeatureExtractor() = default;
 
-  virtual absl::Status status() const { return feature_indexer_->status(); }
+  virtual absl::Status status() const {
+    if (!status_.ok()) return status_;
+    if (feature_indexer_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseFeatureExtractor is missing feature_indexer.");
+    }
+    if (config_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseFeatureExtractor is missing config.");
+    }
+    return feature_indexer_->status();
+  }
+
+  // Validates the feature extractor status and runs full linear validation on
+  // the underlying feature indexer's Elias-Fano keys.
+  absl::Status Validate() const {
+    ABSL_RETURN_IF_ERROR(status());
+    return feature_indexer_->Validate();
+  }
 
   uint32_t version() const { return version_; }
 
@@ -243,11 +267,30 @@ class JapaneseFeatureExtractor {
                                    const typename LatticeT::value_type** out);
 
   void Init() {
+    // Let `status()` report a missing `feature_indexer_` dynamically so callers
+    // can recover via `set_feature_indexer()`, while still validating `config_`
+    // and `salient_dash_tokens_trie`.
+    if (config_ == nullptr) {
+      status_ = absl::InvalidArgumentError(
+          "JapaneseFeatureExtractor is missing config.");
+      return;
+    }
+    constexpr std::uint32_t kMaxLeftContextWidth = 64;
+    if (config_->left_context_width() > kMaxLeftContextWidth) {
+      status_ = absl::InvalidArgumentError(
+          "JapaneseFeatureExtractorConfig.left_context_width exceeds maximum.");
+      return;
+    }
     if (config_->salient_dash_tokens_trie() != nullptr &&
         !config_->salient_dash_tokens_trie()->empty()) {
-      salient_dash_tokens_ = std::make_unique<marisa::Trie>();
-      salient_dash_tokens_->map(config_->salient_dash_tokens_trie()->Data(),
-                                config_->salient_dash_tokens_trie()->size());
+      absl::StatusOr<marisa::Trie> trie = subako_nlp::hamlex::MapMarisaTrie(
+          absl::MakeSpan(config_->salient_dash_tokens_trie()->data(),
+                         config_->salient_dash_tokens_trie()->size()));
+      if (!trie.ok()) {
+        status_ = std::move(trie).status();
+        return;
+      }
+      salient_dash_tokens_ = std::make_unique<marisa::Trie>(std::move(*trie));
     }
   }
 
@@ -258,8 +301,9 @@ class JapaneseFeatureExtractor {
   std::unique_ptr<subako_nlp::FeatureIndexer> owned_feature_indexer_;
   const subako_nlp::BaseFeatureIndexer* feature_indexer_ = nullptr;
   const JapaneseFeatureExtractorConfig* config_ = nullptr;
-  uint32_t version_;
+  uint32_t version_ = 0;
   bool collect_only_ = false;
+  absl::Status status_;
 
   // optional
   std::unique_ptr<marisa::Trie> salient_dash_tokens_;

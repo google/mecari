@@ -15,7 +15,6 @@
 #ifndef MECARI_JAPANESE_LATTICE_POPULATOR_RESOURCES_H_
 #define MECARI_JAPANESE_LATTICE_POPULATOR_RESOURCES_H_
 
-#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -24,12 +23,9 @@
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/string_view.h"
-#include "flatbuffers/base.h"
-#include "flatbuffers/vector.h"
-#include "flatbuffers/verifier.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer.h"
 #include "mecari/counter_suffix/suffix_word_verbalizer.lite.fbs.h"
+#include "mecari/flatbuffer_validation.h"
 #include "mecari/foreign_script/foreign_to_kana/foreign_to_kana_model_data.lite.fbs.h"
 #include "mecari/foreign_script/japanese_transliterator.h"
 #include "mecari/japanese_lattice_populator.lite.fbs.h"
@@ -56,20 +52,19 @@ struct JapaneseLatticePopulatorResources {
 // buffer.
 class OwnedJapaneseLatticePopulatorResources {
  public:
-  // Builds and validates all required (and any present optional) resources.
+  // Builds and runs structural checks on all required (and any present
+  // optional) resources, plus eager validation of `foreign_to_kana_model_data`
+  // when present (because construction precomputes edge weights). Call
+  // `Validate()` for full linear validation of the dictionary payload on
+  // untrusted models.
   //
-  // Complexity:
-  // - Default (`ValidationMode::kBasic`): O(tables + strings) across the small
-  //   FlatBuffer tables (suffix word verbalizer, monetary symbols, time zones)
-  //   and O(1) for the multi-megabyte dictionary `[ubyte]` payloads.
-  // - `ValidationMode::kFull`: additionally scans the dictionary's Elias-Fano
-  //   offsets, entry-list slices, and spelling-to-pronunciation indices in
-  //   time linear in the dictionary payload bytes and spelling count.
+  // Complexity: O(unique tables + strings) across the small FlatBuffer tables
+  // (suffix word verbalizer, monetary data, time zones), linear in
+  // `foreign_to_kana_model_data` plus its edge-weight table if present, and
+  // O(1) for the dictionary `[ubyte]` payloads.
   static absl::StatusOr<OwnedJapaneseLatticePopulatorResources> Build(
       const JapaneseLatticePopulatorData* data,
-      std::unique_ptr<std::string>&& data_buf = {},
-      HamlexJapaneseLexicon::ValidationMode dictionary_validation =
-          HamlexJapaneseLexicon::ValidationMode::kBasic) {
+      std::unique_ptr<std::string>&& data_buf = {}) {
     if (data == nullptr) {
       return absl::InvalidArgumentError(
           "JapaneseLatticePopulatorData is null.");
@@ -79,11 +74,11 @@ class OwnedJapaneseLatticePopulatorResources {
           "JapaneseLatticePopulatorData is missing dictionary.");
     }
     ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<HamlexJapaneseLexiconDataFb>(
-        data->dictionary(), "dictionary"));
+        data->dictionary(), "JapaneseLatticePopulatorData", "dictionary",
+        /*max_tables=*/64));
     ABSL_ASSIGN_OR_RETURN(
         auto hamlex_japanese_lexicon,
-        HamlexJapaneseLexicon::From(data->dictionary_nested_root(),
-                                    dictionary_validation));
+        HamlexJapaneseLexicon::From(data->dictionary_nested_root()));
     auto japanese_dictionary = std::make_unique<HamlexJapaneseLexicon>(
         std::move(hamlex_japanese_lexicon));
 
@@ -93,7 +88,9 @@ class OwnedJapaneseLatticePopulatorResources {
     }
     ABSL_RETURN_IF_ERROR(
         VerifyNestedFlatBuffer<counter_suffix::SuffixWordVerbalizerData>(
-            data->suffix_word_verbalizer(), "suffix_word_verbalizer"));
+            data->suffix_word_verbalizer(), "JapaneseLatticePopulatorData",
+            "suffix_word_verbalizer", /*max_tables=*/16384,
+            /*max_size=*/1u << 20));
     auto suffix_word_verbalizer =
         std::make_unique<counter_suffix::SuffixWordVerbalizer>(
             data->suffix_word_verbalizer_nested_root());
@@ -104,7 +101,8 @@ class OwnedJapaneseLatticePopulatorResources {
       ABSL_RETURN_IF_ERROR(
           VerifyNestedFlatBuffer<foreign_to_kana::ForeignToKanaModelData>(
               data->foreign_to_kana_model_data(),
-              "foreign_to_kana_model_data"));
+              "JapaneseLatticePopulatorData", "foreign_to_kana_model_data",
+              /*max_tables=*/64));
       ABSL_ASSIGN_OR_RETURN(
           japanese_transliterator,
           JapaneseTransliterator::Build(
@@ -118,7 +116,8 @@ class OwnedJapaneseLatticePopulatorResources {
     std::unique_ptr<JapaneseMonetaryData> monetary_data;
     if (data->monetary_data() != nullptr) {
       ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<JapaneseMonetaryDataBuffer>(
-          data->monetary_data(), "monetary_data"));
+          data->monetary_data(), "JapaneseLatticePopulatorData",
+          "monetary_data", /*max_tables=*/8192, /*max_size=*/1u << 20));
       ABSL_ASSIGN_OR_RETURN(
           JapaneseMonetaryData parsed_monetary,
           JapaneseMonetaryData::From(data->monetary_data_nested_root()));
@@ -130,7 +129,8 @@ class OwnedJapaneseLatticePopulatorResources {
     std::unique_ptr<TimeZoneData> time_zone_data;
     if (data->time_zone_data() != nullptr) {
       ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<TimeZoneDataBuffer>(
-          data->time_zone_data(), "time_zone_data"));
+          data->time_zone_data(), "JapaneseLatticePopulatorData",
+          "time_zone_data", /*max_tables=*/4096, /*max_size=*/256u << 10));
       ABSL_ASSIGN_OR_RETURN(
           TimeZoneData parsed_tz,
           TimeZoneData::From(data->time_zone_data_nested_root()));
@@ -164,6 +164,27 @@ class OwnedJapaneseLatticePopulatorResources {
   OwnedJapaneseLatticePopulatorResources(
       OwnedJapaneseLatticePopulatorResources&&) noexcept = default;
 
+  // Runs full linear payload validation (dictionary Elias-Fano offsets,
+  // entry-list slices, `ShrunkArray` bounds, spelling-to-pronunciation
+  // indices, suffix word verbalizer tables, and foreign-to-kana payloads).
+  //
+  // Complexity: linear in dictionary payload bytes and spelling count, O(1)
+  // extra space.
+  absl::Status Validate() const {
+    if (dictionary_ == nullptr) {
+      return absl::InvalidArgumentError(
+          "OwnedJapaneseLatticePopulatorResources is missing dictionary.");
+    }
+    ABSL_RETURN_IF_ERROR(dictionary_->Validate());
+    if (suffix_word_verbalizer_ != nullptr) {
+      ABSL_RETURN_IF_ERROR(suffix_word_verbalizer_->Validate());
+    }
+    if (japanese_transliterator_ != nullptr) {
+      ABSL_RETURN_IF_ERROR(japanese_transliterator_->Validate());
+    }
+    return absl::OkStatus();
+  }
+
   JapaneseLatticePopulatorResources AsResources() const {
     return JapaneseLatticePopulatorResources{dictionary_.get(),
                                              suffix_word_verbalizer_.get(),
@@ -178,35 +199,6 @@ class OwnedJapaneseLatticePopulatorResources {
   }
 
  private:
-  // Verifies size, root alignment, and FlatBuffer structure via
-  // `flatbuffers::Verifier`. Complexity is O(num_tables + num_strings); byte
-  // and scalar vectors (`[ubyte]`) are bounds-checked in O(1) without scanning
-  // payload bytes.
-  template <typename T>
-  static absl::Status VerifyNestedFlatBuffer(
-      const flatbuffers::Vector<std::uint8_t>* vec,
-      absl::string_view field_name) {
-    if (vec == nullptr || vec->empty() ||
-        vec->size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("JapaneseLatticePopulatorData has invalid ", field_name,
-                       " FlatBuffer size."));
-    }
-    if (reinterpret_cast<std::uintptr_t>(vec->data()) %
-            alignof(flatbuffers::uoffset_t) !=
-        0) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("JapaneseLatticePopulatorData has unaligned ",
-                       field_name, " FlatBuffer."));
-    }
-    flatbuffers::Verifier verifier(vec->data(), vec->size());
-    if (!verifier.VerifyBuffer<T>(nullptr)) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("JapaneseLatticePopulatorData has invalid ", field_name,
-                       " FlatBuffer."));
-    }
-    return absl::OkStatus();
-  }
   OwnedJapaneseLatticePopulatorResources(
       std::unique_ptr<std::string> buffer,
       std::unique_ptr<HamlexJapaneseLexicon> dictionary,

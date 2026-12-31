@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -521,6 +522,10 @@ class JapaneseLatticePopulator {
     NodeT& node = *lattice_->Insert(span);
     for (const JapanesePronunciationListData::PronunciationPart& part :
          entry.pronunciation) {
+      if (part.pron.size() > std::numeric_limits<std::uint16_t>::max() ||
+          part.spelling.size() > std::numeric_limits<std::uint16_t>::max()) {
+        return false;
+      }
       auto& subnode = node.subnodes.emplace_back();
       auto& allocator = *lattice_->mutable_allocator();
       const auto pron = allocator.AllocateString(part.pron);

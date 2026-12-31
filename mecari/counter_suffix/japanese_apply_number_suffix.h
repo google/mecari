@@ -16,6 +16,8 @@
 #define MECARI_COUNTER_SUFFIX_JAPANESE_APPLY_NUMBER_SUFFIX_H_
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -308,6 +310,10 @@ void ApplySandhiAtBoundary(
         inserted_pron_pairs.emplace(full_l_pron, full_r_pron);
       }
 
+      if (info.num_pron.size() > std::numeric_limits<std::uint16_t>::max() ||
+          info.suf_pron.size() > std::numeric_limits<std::uint16_t>::max()) {
+        continue;
+      }
       auto* l_target = info.existing_lnode;
       if (l_target == nullptr) {
         const auto pron_it = inserted_lnodes.find(full_l_pron);

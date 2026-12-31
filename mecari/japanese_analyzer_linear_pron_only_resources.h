@@ -15,6 +15,7 @@
 #ifndef MECARI_JAPANESE_ANALYZER_LINEAR_PRON_ONLY_RESOURCES_H_
 #define MECARI_JAPANESE_ANALYZER_LINEAR_PRON_ONLY_RESOURCES_H_
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
@@ -22,10 +23,10 @@
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/escaping.h"
-#include "absl/strings/str_cat.h"
-#include "flatbuffers/flatbuffers.h"
+#include "mecari/flatbuffer_validation.h"
 #include "mecari/japanese_feature_extractor.h"
+#include "mecari/japanese_feature_extractor.lite.fbs.h"
+#include "mecari/japanese_lattice_populator.lite.fbs.h"
 #include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_model_linear_pron_only.lite.fbs.h"
 
@@ -38,16 +39,32 @@ struct OwnedJapaneseAnalyzerLinearPronOnlyResources {
 
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearPronOnlyResources>
   BuildFromRoot(std::unique_ptr<std::string> data_buf) {
-    if (data_buf->size() < 4)
-      return absl::InvalidArgumentError("buffer too small");
+    if (data_buf == nullptr) {
+      return absl::InvalidArgumentError("buffer is null");
+    }
+    ABSL_RETURN_IF_ERROR(VerifyRootBuffer(data_buf->data(), data_buf->size()));
     const auto* data = data_buf->data();
-    ABSL_RETURN_IF_ERROR(CheckIdentifier(data));
     return Build(GetJapaneseAnalyzerWithLinearNodeScorerData(data),
                  std::move(data_buf));
   }
 
+  // Builds resources from a non-owning buffer of `size` bytes (e.g. a
+  // memory-mapped file), verifying the outer FlatBuffer envelope and file
+  // identifier before accessing nested tables. `buffer` must outlive the
+  // returned resources.
+  static absl::StatusOr<OwnedJapaneseAnalyzerLinearPronOnlyResources>
+  BuildFromRoot(const void* buffer, std::size_t size) {
+    ABSL_RETURN_IF_ERROR(VerifyRootBuffer(buffer, size));
+    return Build(GetJapaneseAnalyzerWithLinearNodeScorerData(buffer));
+  }
+
+  // Prefer the sized `BuildFromRoot(buffer, size)` overload for untrusted
+  // buffers so the outer FlatBuffer envelope can be verified.
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearPronOnlyResources>
   BuildFromRoot(const void* buffer) {
+    if (buffer == nullptr) {
+      return absl::InvalidArgumentError("buffer is null");
+    }
     ABSL_RETURN_IF_ERROR(CheckIdentifier(buffer));
     return Build(GetJapaneseAnalyzerWithLinearNodeScorerData(buffer));
   }
@@ -55,6 +72,16 @@ struct OwnedJapaneseAnalyzerLinearPronOnlyResources {
   static absl::StatusOr<OwnedJapaneseAnalyzerLinearPronOnlyResources> Build(
       const JapaneseAnalyzerWithLinearNodeScorerData* data,
       std::unique_ptr<std::string> data_buf = {}) {
+    if (data == nullptr) {
+      return absl::InvalidArgumentError(
+          "JapaneseAnalyzerWithLinearNodeScorerData is null.");
+    }
+    ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<JapaneseLatticePopulatorData>(
+        data->lattice_populator(), "JapaneseAnalyzerWithLinearNodeScorerData",
+        "lattice_populator", /*max_tables=*/64));
+    ABSL_RETURN_IF_ERROR(VerifyNestedFlatBuffer<JapaneseFeatureExtractorData>(
+        data->node_scorer(), "JapaneseAnalyzerWithLinearNodeScorerData",
+        "node_scorer", /*max_tables=*/64));
     ABSL_ASSIGN_OR_RETURN(auto lattice_populator_resources,
                           OwnedJapaneseLatticePopulatorResources::Build(
                               data->lattice_populator_nested_root()));
@@ -66,23 +93,36 @@ struct OwnedJapaneseAnalyzerLinearPronOnlyResources {
   }
 
   static absl::Status CheckIdentifier(const void* buffer) {
-    const char* expected = JapaneseAnalyzerWithLinearNodeScorerDataIdentifier();
-    const absl::string_view actual = absl::string_view(
-        flatbuffers::GetBufferIdentifier(buffer),
-        flatbuffers::FlatBufferBuilder::kFileIdentifierLength);
-    if (actual != expected) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("Invalid identifier for "
-                       "JapaneseAnalyzerWithLinearNodeScorerData: expected ",
-                       expected, ", got ", absl::CHexEscape(actual)));
-    }
-    return absl::OkStatus();
+    return CheckFlatBufferIdentifier(
+        buffer, JapaneseAnalyzerWithLinearNodeScorerDataIdentifier(),
+        "JapaneseAnalyzerWithLinearNodeScorerData");
+  }
+
+  // Runs full linear payload validation on the loaded model resources not
+  // already validated during construction (dictionary and node scorer
+  // Elias-Fano keys). Outer FlatBuffer framing is verified by the sized
+  // `BuildFromRoot()` overloads, not here. Does not verify internal Marisa trie
+  // bitvectors or trie caches; adversarially crafted models still require
+  // authenticity checks or sandboxing.
+  //
+  // Complexity: linear in remaining dictionary and scorer key payload bytes and
+  // spelling count, O(1) extra space.
+  absl::Status Validate() const {
+    ABSL_RETURN_IF_ERROR(lattice_populator_resources.Validate());
+    return feature_extractor.Validate();
   }
 
   std::unique_ptr<std::string> data_buf;
 
   OwnedJapaneseLatticePopulatorResources lattice_populator_resources;
   JapaneseFeatureExtractor feature_extractor;
+
+ private:
+  static absl::Status VerifyRootBuffer(const void* buffer, std::size_t size) {
+    return VerifyRootFlatBuffer<JapaneseAnalyzerWithLinearNodeScorerData>(
+        buffer, size, JapaneseAnalyzerWithLinearNodeScorerDataIdentifier(),
+        "JapaneseAnalyzerWithLinearNodeScorerData", /*max_tables=*/64);
+  }
 };
 
 }  // namespace mecari

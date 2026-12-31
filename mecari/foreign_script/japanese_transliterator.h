@@ -46,6 +46,13 @@ class JapaneseTransliterator {
   static absl::StatusOr<std::unique_ptr<JapaneseTransliterator>>
   BuildWithoutData();
 
+  absl::Status Validate() const {
+    if (foreign_to_kana_converter_.has_value()) {
+      return foreign_to_kana_converter_->Validate();
+    }
+    return absl::OkStatus();
+  }
+
   virtual ~JapaneseTransliterator() = default;
 
   virtual absl::StatusOr<std::vector<std::pair<std::string, std::uint8_t>>>

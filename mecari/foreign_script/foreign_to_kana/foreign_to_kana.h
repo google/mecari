@@ -15,6 +15,7 @@
 #ifndef MECARI_FOREIGN_SCRIPT_FOREIGN_TO_KANA_FOREIGN_TO_KANA_H_
 #define MECARI_FOREIGN_SCRIPT_FOREIGN_TO_KANA_FOREIGN_TO_KANA_H_
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,7 +60,16 @@ absl::StatusOr<std::string> NormalizeSurface(absl::string_view input);
 //   // results[0].hiragana == "わーるど"
 class ForeignToKanaConverter {
  public:
+  // Creates a converter from a pointer and size of the model file contents,
+  // verifying the outer FlatBuffer envelope and file identifier, eagerly
+  // validating the feature indexer and vocabulary payloads, and precomputing
+  // up to `(EdgeScorer::kMaxGraphemes + 1)^2` grapheme edge weights.
+  // `data` must remain valid for the lifetime of the returned converter.
+  static absl::StatusOr<ForeignToKanaConverter> Create(const void* data,
+                                                       std::size_t size);
+
   // Creates a converter from a pointer to the model file contents.
+  // Prefer the sized `Create(data, size)` overload for untrusted buffers.
   // `data` must remain valid for the lifetime of the returned converter.
   static absl::StatusOr<ForeignToKanaConverter> Create(
       const void* absl_nonnull data);
@@ -71,6 +81,10 @@ class ForeignToKanaConverter {
 
   ForeignToKanaConverter(ForeignToKanaConverter&&) = default;
   ForeignToKanaConverter& operator=(ForeignToKanaConverter&&) = default;
+
+  // Verifies the converter is initialized. `Create()` already runs full
+  // validation on the feature indexer and vocabulary payloads.
+  absl::Status Validate() const;
 
   // Populates and scores the lattice for a single token.
   absl::Status PopulateAndScoreLattice(

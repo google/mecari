@@ -97,6 +97,9 @@ class SuffixWordVerbalizer {
 
   absl::Status status() const { return status_; }
 
+  // Returns the validation status computed during construction.
+  absl::Status Validate() const;
+
   // Verbalize number and suffix sequence:
   //
   // Input:
@@ -144,6 +147,7 @@ class SuffixWordVerbalizer {
 
  private:
   absl::Status Init(const SuffixWordVerbalizerData* data);
+  absl::Status ValidateTables() const;
 
   const flatbuffers::Vector<flatbuffers::Offset<SuffixWordMapEntry>>*
       suffix_word_map_ = nullptr;
