@@ -69,16 +69,18 @@ namespace {
 
 std::vector<TrainingPair> ReadTsv(absl::string_view path) {
   std::vector<TrainingPair> pairs;
-  auto file_or = mecari::filesystem::NewReadableFileAsStatusOr(path);
+  auto file_or = mecari::filesystem::NewReadableFile(path);
   QCHECK_OK(file_or.status());
   std::string line;
-  while ((*file_or)->ReadLine(&line)) {
+  while (true) {
+    const auto has_line = (*file_or)->ReadLine(line);
+    QCHECK_OK(has_line.status());
+    if (!*has_line) break;
     const std::vector<absl::string_view> parts =
         absl::StrSplit(line, '\t', absl::SkipEmpty());
     QCHECK_EQ(parts.size(), 2) << line;
     pairs.push_back({std::string(parts[0]), std::string(parts[1])});
   }
-  QCHECK_OK((*file_or)->status());
   return pairs;
 }
 
@@ -130,8 +132,8 @@ absl::Status Run() {
   }
 
   LOG(INFO) << "Writing aligned data to " << output_path;
-  ABSL_ASSIGN_OR_RETURN(
-      auto out, mecari::filesystem::NewWritableFileAsStatusOr(output_path));
+  ABSL_ASSIGN_OR_RETURN(auto out,
+                        mecari::filesystem::NewWritableFile(output_path));
   uint_least64_t num_tokens = 0;
   double total_token_length = 0.0;
   absl::flat_hash_set<std::string> unique_tokens;
@@ -149,12 +151,10 @@ absl::Status Run() {
       absl::StrAppend(&aligned_str, g, "|", r, "|", exp(logprob), " ");
     }
     aligned_str.pop_back();  // Remove trailing space.
-    if (!out->WriteString(
-            absl::StrCat(surface, "\t", hiragana, "\t", aligned_str, "\n"))) {
-      return out->status();
-    }
+    ABSL_RETURN_IF_ERROR(out->Write(
+        absl::StrCat(surface, "\t", hiragana, "\t", aligned_str, "\n")));
   }
-  ABSL_RETURN_IF_ERROR(out->status());
+  ABSL_RETURN_IF_ERROR(out->Close());
 
   LOG(INFO) << "Unique tokens: "
             << strings::SimpleItoaWithCommas(unique_tokens.size());

@@ -130,11 +130,12 @@ std::string NormalizeSurface(absl::string_view surface) {
 absl::StatusOr<absl::flat_hash_map<int, std::string>> LoadMozcIdDef(
     absl::string_view filename) {
   absl::flat_hash_map<int, std::string> result;
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(filename));
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(filename));
   LOG(INFO) << "Loading id.def";
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     const std::vector<std::string> w = absl::StrSplit(line, ' ');
     RET_CHECK_GE(w.size(), 2);
     int id;
@@ -170,15 +171,15 @@ absl::Status SuffixWordMapBuilder::Print(filesystem::WritableFile* out) const {
 
     for (const absl::string_view pron : prons) {
       const auto& info = words.at(pron);
-      RET_CHECK(out->WriteString(surface));
-      RET_CHECK(out->WriteString("\t"));
-      RET_CHECK(out->WriteString(pron));
-      RET_CHECK(out->WriteString("\t"));
-      RET_CHECK(out->WriteString(info.type));
-      RET_CHECK(out->WriteString("\t"));
-      RET_CHECK(out->WriteString(info.canonical_pron));
-      RET_CHECK(out->WriteString("\t"));
-      RET_CHECK(out->WriteLine(info.comment));
+      ABSL_RETURN_IF_ERROR(out->Write(surface));
+      ABSL_RETURN_IF_ERROR(out->Write("\t"));
+      ABSL_RETURN_IF_ERROR(out->Write(pron));
+      ABSL_RETURN_IF_ERROR(out->Write("\t"));
+      ABSL_RETURN_IF_ERROR(out->Write(info.type));
+      ABSL_RETURN_IF_ERROR(out->Write("\t"));
+      ABSL_RETURN_IF_ERROR(out->Write(info.canonical_pron));
+      ABSL_RETURN_IF_ERROR(out->Write("\t"));
+      ABSL_RETURN_IF_ERROR(out->WriteLine(info.comment));
     }
   }
   return absl::OkStatus();
@@ -193,10 +194,11 @@ absl::Status SuffixWordMapBuilder::LoadUniDic(absl::string_view filename,
         "readings");
   }
   LOG(INFO) << "Loading " << filename << " ...";
-  auto input = filesystem::NewReadableFile(filename);
-  ABSL_RETURN_IF_ERROR(input->status());
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(filename));
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     while (!line.empty() && line.back() == '\r') line.resize(line.size() - 1);
     const auto record = util::csv::ParseLine(line);
     RET_CHECK_LE(record.fields().size(), max_size);
@@ -329,10 +331,11 @@ LoadMozcEntries(absl::string_view mozc_dictionary_dir) {
   absl::c_sort(files);
   for (const auto& fn : files) {
     LOG(INFO) << "Loading " << fn;
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(fn));
+    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(fn));
     std::string line;
-    while (input->ReadLine(&line)) {
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+      if (!has_line) break;
       const std::vector<std::string> fields = absl::StrSplit(line, '\t');
       ABSL_ASSIGN_OR_RETURN(
           (const std::optional<std::pair<std::string, std::string>> entry),
@@ -362,10 +365,11 @@ absl::Status SuffixWordMapBuilder::LoadMozc(
   absl::c_sort(files);
   for (const auto& fn : files) {
     LOG(INFO) << "Loading " << fn;
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(fn));
+    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(fn));
     std::string line;
-    while (input->ReadLine(&line)) {
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+      if (!has_line) break;
       const std::vector<std::string> fields = absl::StrSplit(line, '\t');
       ABSL_RETURN_IF_ERROR(LoadMozcEntry(fields, counter_suffix_ids));
     }
@@ -433,13 +437,14 @@ void SuffixWordMapBuilder::Add(absl::string_view surface,
 }
 
 absl::Status SuffixWordMapBuilder::LoadManual(absl::string_view filename) {
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(filename));
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(filename));
   std::string line;
   io::LTSV ltsv;
   std::size_t line_num = 0;
 
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     ++line_num;
     if (line.empty() || line.front() == '#') continue;
     ABSL_RETURN_IF_ERROR(io::FromLTSVLine(line, ltsv))

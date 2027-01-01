@@ -43,10 +43,12 @@ absl::StatusOr<DictionaryExcludeList> LoadDictionaryExcludeList(
           "Empty path in excluded entries TSV list: '", paths, "'"));
     }
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<filesystem::ReadableFile> input,
-                          filesystem::NewReadableFileAsStatusOr(path));
+                          filesystem::NewReadableFile(path));
     std::string raw_line;
     std::size_t line_num = 0;
-    while (input->ReadLine(&raw_line)) {
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(raw_line));
+      if (!has_line) break;
       ++line_num;
       absl::string_view line = raw_line;
       if (!line.empty() && line.back() == '\r') {

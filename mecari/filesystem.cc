@@ -14,18 +14,20 @@
 
 #include "mecari/filesystem.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iostream>
-#include <istream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -35,7 +37,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_builder.h"
 #include "absl/status/status_macros.h"
@@ -52,233 +53,321 @@ namespace filesystem {
 
 namespace {
 
-template <typename Container>
-bool ReadAllFromStream(std::istream& is, Container& contents,
-                       bool allow_seek_resize) {
-  if (allow_seek_resize) {
-    const std::streampos start_pos = is.tellg();
-    if (start_pos != std::streampos(-1) && is.seekg(0, std::ios::end)) {
-      const std::streampos end_pos = is.tellg();
-      if (end_pos >= start_pos && is.seekg(start_pos, std::ios::beg)) {
-        const std::streamoff remaining_off = end_pos - start_pos;
-        if (remaining_off > 0 && static_cast<std::uint64_t>(remaining_off) <=
-                                     std::numeric_limits<std::size_t>::max()) {
-          const auto remaining = static_cast<std::size_t>(remaining_off);
-          if (remaining <= contents.max_size()) {
-            contents.resize(remaining);
-            std::size_t total_read = 0;
-            while (total_read < remaining && is) {
-              const std::streamsize to_read =
-                  static_cast<std::streamsize>(std::min<std::size_t>(
-                      remaining - total_read,
-                      static_cast<std::size_t>(
-                          std::numeric_limits<std::streamsize>::max())));
-              is.read(reinterpret_cast<char*>(contents.data() + total_read),
-                      to_read);
-              const std::streamsize got = is.gcount();
-              if (got <= 0) break;
-              total_read += static_cast<std::size_t>(got);
-            }
-            contents.resize(total_read);
-            if (!is.bad() && total_read == remaining &&
-                is.peek() != std::istream::traits_type::eof()) {
-              contents.insert(contents.end(),
-                              std::istreambuf_iterator<char>(is),
-                              std::istreambuf_iterator<char>());
-            }
-            return !is.bad();
-          }
-        } else if (remaining_off == 0 &&
-                   is.peek() == std::istream::traits_type::eof()) {
-          contents.clear();
-          return !is.bad();
-        }
-      } else {
-        is.clear();
-        is.seekg(start_pos, std::ios::beg);
-      }
-    } else {
-      is.clear();
-    }
-  }
-  contents.assign(std::istreambuf_iterator<char>(is),
-                  std::istreambuf_iterator<char>());
-  return !is.bad();
+bool HasEmbeddedNul(absl::string_view filename) {
+  return absl::StrContains(filename, '\0');
 }
 
+absl::Status MakeIoError(absl::string_view op, absl::string_view filename,
+                         int saved_errno) {
+  if (saved_errno != 0) {
+    return absl::ErrnoToStatus(
+        saved_errno, absl::StrCat("Failed to ", op, " \"", filename, "\""));
+  }
+  return absl::InternalError(
+      absl::StrCat("Failed to ", op, " \"", filename, "\"."));
+}
+
+// Uses stdio instead of std::ifstream so read errors stay distinguishable from
+// EOF under libc++ (whose basic_filebuf::underflow discards ferror()).
 class PosixReadableFile : public ReadableFile {
  public:
-  explicit PosixReadableFile(absl::string_view filename,
-                             bool is_binary = false) {
+  static absl::StatusOr<std::unique_ptr<ReadableFile>> Open(
+      absl::string_view filename, bool is_binary) {
+    if (HasEmbeddedNul(filename)) {
+      return absl::InvalidArgumentError("Filename contains a NUL byte.");
+    }
+    std::string path(filename);
     if (filename == "/dev/stdin") {
-      is_ = &std::cin;
-      if (!*is_) {
-        status_ = absl::StatusBuilder(absl::StatusCode::kNotFound)
-                  << "\"" << filename << "\": " << strerror(errno);
+      if (std::ferror(stdin)) {
+        const int saved_errno = errno;
+        return absl::StatusBuilder(absl::StatusCode::kNotFound)
+               << "\"" << filename << "\": "
+               << std::error_code(saved_errno, std::generic_category())
+                      .message();
       }
-      return;
+      return std::make_unique<PosixReadableFile>(std::move(path), stdin,
+                                                 /*owns_file=*/false,
+                                                 /*is_regular_file=*/false);
     }
-    const std::filesystem::path fs_path(filename.begin(), filename.end());
-    std::error_code error;
-    const std::filesystem::file_status file_status =
-        std::filesystem::status(fs_path, error);
-    if (!error) {
-      if (std::filesystem::is_directory(file_status)) {
-        status_ = absl::FailedPreconditionError(
-            absl::StrCat("\"", filename, "\": Is a directory"));
-        return;
-      }
-      is_regular_file_ = std::filesystem::is_regular_file(file_status);
+    errno = 0;
+    std::FILE* fp = std::fopen(path.c_str(), is_binary ? "rb" : "r");
+    if (fp == nullptr) {
+      const int saved_errno = errno;
+      return absl::StatusBuilder(absl::StatusCode::kNotFound)
+             << "\"" << filename << "\": "
+             << std::error_code(saved_errno, std::generic_category()).message();
     }
-    is_ = new std::ifstream(
-        fs_path, is_binary ? std::ios::binary | std::ios::in : std::ios::in);
-    if (!*is_) {
-      status_ = absl::StatusBuilder(absl::StatusCode::kNotFound)
-                << "\"" << filename << "\": " << strerror(errno);
+    struct stat st;
+    if (::fstat(::fileno(fp), &st) != 0) {
+      const int saved_errno = errno;
+      std::fclose(fp);
+      return MakeIoError("stat", filename, saved_errno);
     }
+    if (S_ISDIR(st.st_mode)) {
+      std::fclose(fp);
+      return absl::FailedPreconditionError(
+          absl::StrCat("\"", filename, "\": Is a directory"));
+    }
+    const bool is_regular_file = S_ISREG(st.st_mode);
+    return std::make_unique<PosixReadableFile>(
+        std::move(path), fp, /*owns_file=*/true, is_regular_file);
   }
+
+  PosixReadableFile(std::string filename, std::FILE* fp, bool owns_file,
+                    bool is_regular_file)
+      : filename_(std::move(filename)),
+        fp_(fp),
+        owns_file_(owns_file),
+        is_regular_file_(is_regular_file) {}
 
   ~PosixReadableFile() override {
-    if (is_ != nullptr && is_ != &std::cin) delete is_;
+    if (owns_file_) std::fclose(fp_);
   }
 
-  absl::Status status() const override { return status_; }
-
-  bool ReadLine(std::string* line) override {
-    if (is_ == nullptr || !status_.ok()) return false;
-    return static_cast<bool>(std::getline(*is_, *line));
-  }
-
-  bool ReadAll(std::string* contents) override {
-    if (is_ == nullptr || !status_.ok()) return false;
-    if (is_ == &std::cin) {
-      LOG(ERROR) << "ReadAll is not supported for stdin.";
-      return false;
+  absl::StatusOr<bool> ReadLine(std::string& line) override {
+    line.clear();
+    if (!owns_file_ || !is_regular_file_) {
+      while (true) {
+        errno = 0;
+        const int ch = std::fgetc(fp_);
+        const int saved_errno = errno;
+        if (ch == EOF) {
+          if (std::ferror(fp_)) {
+            line.clear();
+            return MakeIoError("read", filename_, saved_errno);
+          }
+          return !line.empty();
+        }
+        if (ch == '\n') return true;
+        line.push_back(static_cast<char>(ch));
+      }
     }
-    return ReadAllFromStream(*is_, *contents, is_regular_file_);
+    while (true) {
+      if (buf_pos_ < buf_len_) {
+        const char* start = buf_.data() + buf_pos_;
+        const std::size_t avail = buf_len_ - buf_pos_;
+        const void* nl = std::memchr(start, '\n', avail);
+        if (nl != nullptr) {
+          const std::size_t count = static_cast<const char*>(nl) - start;
+          line.append(start, count);
+          buf_pos_ += count + 1;
+          return true;
+        }
+        line.append(start, avail);
+        buf_pos_ = buf_len_;
+      }
+      const absl::StatusOr<bool> filled = FillBuffer();
+      if (!filled.ok()) {
+        line.clear();
+        return filled.status();
+      }
+      if (!*filled) return !line.empty();
+    }
   }
 
-  bool ReadAll(std::vector<std::uint8_t>* contents) override {
-    if (is_ == nullptr || !status_.ok()) return false;
-    if (is_ == &std::cin) {
-      LOG(ERROR) << "ReadAll is not supported for stdin.";
-      return false;
-    }
-    return ReadAllFromStream(*is_, *contents, is_regular_file_);
+  absl::Status ReadAll(std::string& contents) override {
+    return ReadAllImpl(contents);
+  }
+
+  absl::Status ReadAll(std::vector<std::uint8_t>& contents) override {
+    return ReadAllImpl(contents);
   }
 
   absl::StatusOr<std::size_t> Read(std::uint8_t* buf,
                                    std::size_t max_bytes) override {
-    if (!status_.ok()) return status_;
-    if (is_ == nullptr) {
-      return absl::FailedPreconditionError("File is not open.");
-    }
     if (max_bytes == 0) return 0;
-    const std::streamsize to_read =
-        static_cast<std::streamsize>(std::min<std::size_t>(
-            max_bytes, static_cast<std::size_t>(
-                           std::numeric_limits<std::streamsize>::max())));
-    is_->read(reinterpret_cast<char*>(buf), to_read);
-    const std::streamsize got = is_->gcount();
-    if (got > 0) return static_cast<std::size_t>(got);
-    if (is_->bad()) return absl::InternalError("Failed to read from file.");
-    if (is_->eof()) return 0;
-    return absl::InternalError("Failed to read from file.");
+    if (buf_pos_ < buf_len_) {
+      const std::size_t to_copy = std::min(max_bytes, buf_len_ - buf_pos_);
+      std::memcpy(buf, buf_.data() + buf_pos_, to_copy);
+      buf_pos_ += to_copy;
+      return to_copy;
+    }
+    errno = 0;
+    const std::size_t got = std::fread(buf, 1, max_bytes, fp_);
+    const int saved_errno = errno;
+    if (std::ferror(fp_)) return MakeIoError("read", filename_, saved_errno);
+    if (got > 0) return got;
+    if (std::feof(fp_)) return 0;
+    return MakeIoError("read", filename_, saved_errno);
   }
 
   std::optional<std::size_t> Size() override {
-    if (!is_regular_file_ || is_ == nullptr || is_ == &std::cin ||
-        !status_.ok()) {
+    if (!is_regular_file_ || !owns_file_) return std::nullopt;
+    struct stat st;
+    if (::fstat(::fileno(fp_), &st) != 0 || st.st_size < 0 ||
+        static_cast<std::uint64_t>(st.st_size) >
+            std::numeric_limits<std::size_t>::max()) {
       return std::nullopt;
     }
-    const std::ios::iostate saved_state = is_->rdstate();
-    is_->clear();
-    const std::streampos cur = is_->tellg();
-    if (cur == std::streampos(-1)) {
-      is_->clear(saved_state);
-      return std::nullopt;
-    }
-    if (!is_->seekg(0, std::ios::end)) {
-      is_->clear();
-      is_->seekg(cur, std::ios::beg);
-      is_->clear(saved_state);
-      return std::nullopt;
-    }
-    const std::streampos end = is_->tellg();
-    is_->seekg(cur, std::ios::beg);
-    is_->clear(saved_state);
-    if (end == std::streampos(-1) || end < std::streampos(0)) {
-      return std::nullopt;
-    }
-    const std::streamoff end_off = end - std::streampos(0);
-    if (static_cast<std::uint64_t>(end_off) >
-        std::numeric_limits<std::size_t>::max()) {
-      return std::nullopt;
-    }
-    return static_cast<std::size_t>(end_off);
+    return static_cast<std::size_t>(st.st_size);
   }
 
   bool Seek(std::size_t offset) override {
-    if (!is_regular_file_ || is_ == nullptr || is_ == &std::cin ||
-        !status_.ok()) {
+    if (!is_regular_file_ || !owns_file_ || std::ferror(fp_)) return false;
+    if (offset > static_cast<std::size_t>(std::numeric_limits<long>::max())) {
       return false;
     }
-    if (offset >
-        static_cast<std::size_t>(std::numeric_limits<std::streamoff>::max())) {
+    if (std::fseek(fp_, static_cast<long>(offset), SEEK_SET) != 0) {
       return false;
     }
-    const std::ios::iostate saved_state = is_->rdstate();
-    is_->clear();
-    if (!is_->seekg(static_cast<std::streamoff>(offset), std::ios::beg)) {
-      is_->clear(saved_state);
-      return false;
-    }
+    buf_pos_ = 0;
+    buf_len_ = 0;
     return true;
   }
 
  private:
-  absl::Status status_;
-  std::istream* is_ = nullptr;
-  bool is_regular_file_ = false;
+  absl::StatusOr<bool> FillBuffer() {
+    buf_pos_ = 0;
+    errno = 0;
+    buf_len_ = std::fread(buf_.data(), 1, buf_.size(), fp_);
+    const int saved_errno = errno;
+    if (std::ferror(fp_)) {
+      buf_len_ = 0;
+      return MakeIoError("read", filename_, saved_errno);
+    }
+    return buf_len_ > 0;
+  }
+
+  template <typename Container>
+  absl::Status ReadAllImpl(Container& contents) {
+    if (!owns_file_) {
+      return absl::UnimplementedError("ReadAll is not supported for stdin.");
+    }
+    contents.clear();
+    if (is_regular_file_) {
+      const std::optional<std::size_t> size = Size();
+      if (size.has_value()) {
+        const auto raw_cur = std::ftell(fp_);
+        const std::size_t buffered = buf_len_ - buf_pos_;
+        if (raw_cur >= 0 && static_cast<std::size_t>(raw_cur) >= buffered) {
+          const std::size_t pos = static_cast<std::size_t>(raw_cur) - buffered;
+          const std::size_t remaining = *size > pos ? *size - pos : 0;
+          constexpr std::size_t kMaxInitialReserve = 64 * 1024 * 1024;
+          if (remaining > 0 && remaining <= contents.max_size()) {
+            contents.reserve(std::min(remaining, kMaxInitialReserve));
+          }
+        }
+      }
+    }
+    if (buf_pos_ < buf_len_) {
+      contents.insert(contents.end(), buf_.data() + buf_pos_,
+                      buf_.data() + buf_len_);
+      buf_pos_ = buf_len_;
+    }
+    constexpr std::size_t kChunkSize = 64 * 1024;
+    std::vector<char> chunk(kChunkSize);
+    while (true) {
+      errno = 0;
+      const std::size_t got = std::fread(chunk.data(), 1, chunk.size(), fp_);
+      const int saved_errno = errno;
+      if (std::ferror(fp_)) {
+        contents.clear();
+        return MakeIoError("read", filename_, saved_errno);
+      }
+      if (got > 0) {
+        contents.insert(contents.end(), chunk.data(), chunk.data() + got);
+        continue;
+      }
+      break;
+    }
+    return absl::OkStatus();
+  }
+
+  std::string filename_;
+  std::FILE* fp_;
+  bool owns_file_;
+  bool is_regular_file_;
+  std::array<char, 4096> buf_{};
+  std::size_t buf_pos_ = 0;
+  std::size_t buf_len_ = 0;
 };
 
 class PosixWritableFile : public WritableFile {
  public:
-  explicit PosixWritableFile(absl::string_view filename, bool is_binary = false)
-      : os_(filename == "/dev/stdout"
-                ? &std::cout
-                : new std::ofstream(
-                      std::filesystem::path(filename.begin(), filename.end()),
-                      is_binary ? std::ios::binary | std::ios::out
-                                : std::ios::out)) {
-    if (!*os_)
-      status_ = absl::StatusBuilder(absl::StatusCode::kPermissionDenied)
-                << "\"" << filename << "\": " << strerror(errno);
+  static absl::StatusOr<std::unique_ptr<WritableFile>> Open(
+      absl::string_view filename, bool is_binary) {
+    if (HasEmbeddedNul(filename)) {
+      return absl::InvalidArgumentError("Filename contains a NUL byte.");
+    }
+    std::string path(filename);
+    if (filename == "/dev/stdout") {
+      if (!std::cout) {
+        const int saved_errno = errno;
+        return absl::StatusBuilder(absl::StatusCode::kPermissionDenied)
+               << "\"" << filename << "\": "
+               << std::error_code(saved_errno, std::generic_category())
+                      .message();
+      }
+      return std::make_unique<PosixWritableFile>(std::move(path), &std::cout);
+    }
+    errno = 0;
+    auto ofs = std::make_unique<std::ofstream>(
+        std::filesystem::path(filename.begin(), filename.end()),
+        is_binary ? std::ios::binary | std::ios::out : std::ios::out);
+    const int saved_errno = errno;
+    if (!*ofs) {
+      return absl::StatusBuilder(absl::StatusCode::kPermissionDenied)
+             << "\"" << filename << "\": "
+             << std::error_code(saved_errno, std::generic_category()).message();
+    }
+    return std::make_unique<PosixWritableFile>(std::move(path), std::move(ofs));
   }
 
-  ~PosixWritableFile() override {
-    if (os_ != &std::cout) delete os_;
-  }
+  PosixWritableFile(std::string filename, std::ostream* os)
+      : filename_(std::move(filename)), os_(os) {}
 
-  absl::Status status() const override { return status_; }
+  PosixWritableFile(std::string filename,
+                    std::unique_ptr<std::ofstream> owned_os)
+      : filename_(std::move(filename)),
+        owned_os_(std::move(owned_os)),
+        os_(owned_os_.get()) {}
 
-  bool WriteString(absl::string_view text) override {
+  using WritableFile::Write;
+
+  absl::Status Write(absl::string_view text) override {
+    if (os_ == nullptr) {
+      return absl::FailedPreconditionError("File is already closed.");
+    }
+    if (text.empty()) return absl::OkStatus();
+    errno = 0;
     os_->write(text.data(), text.size());
-    return os_->good();
+    const int saved_errno = errno;
+    if (!os_->good()) return MakeIoError("write", filename_, saved_errno);
+    return absl::OkStatus();
   }
 
-  bool Write(const char* str, int len) override {
-    os_->write(str, len);
-    return os_->good();
+  absl::Status WriteLine(absl::string_view text) override {
+    ABSL_RETURN_IF_ERROR(Write(text));
+    return Write("\n");
   }
 
-  bool WriteLine(absl::string_view text) override {
-    return WriteString(text) && WriteString("\n");
+  absl::Status Close() override {
+    if (os_ == nullptr) {
+      return absl::FailedPreconditionError("File is already closed.");
+    }
+    std::ostream* const os = os_;
+    os_ = nullptr;
+    if (owned_os_ == nullptr) {
+      errno = 0;
+      os->flush();
+      const int saved_errno = errno;
+      if (!os->good()) return MakeIoError("flush", filename_, saved_errno);
+      return absl::OkStatus();
+    }
+    std::unique_ptr<std::ofstream> ofs = std::move(owned_os_);
+    errno = 0;
+    ofs->close();
+    const int saved_errno = errno;
+    if (ofs->fail() || ofs->bad()) {
+      return MakeIoError("close", filename_, saved_errno);
+    }
+    return absl::OkStatus();
   }
 
  private:
-  absl::Status status_;
-  std::ostream* os_;
+  std::string filename_;
+  std::unique_ptr<std::ofstream> owned_os_;
+  std::ostream* os_ = nullptr;
 };
 
 using DefaultReadableFile = PosixReadableFile;
@@ -289,36 +378,45 @@ class StringReadableFile : public ReadableFile {
   explicit StringReadableFile(std::string contents)
       : contents_(std::move(contents)), pos_(0) {}
 
-  ~StringReadableFile() override {}
+  ~StringReadableFile() override = default;
 
-  absl::Status status() const override { return absl::OkStatus(); }
-
-  bool ReadLine(std::string* line) override {
+  absl::StatusOr<bool> ReadLine(std::string& line) override {
     if (pos_ >= contents_.size()) return false;
     std::size_t line_end = contents_.find('\n', pos_);
     if (line_end != std::string::npos) {
-      *line = contents_.substr(pos_, line_end - pos_);
+      line = contents_.substr(pos_, line_end - pos_);
       pos_ = line_end + 1;
     } else {
-      *line = contents_.substr(pos_);
+      line = contents_.substr(pos_);
       pos_ = contents_.size();
     }
     return true;
   }
 
-  bool ReadAll(std::string* contents) override {
-    if (pos_ >= contents_.size()) return false;
-    *contents = std::move(contents_);
+  absl::Status ReadAll(std::string& contents) override {
+    if (pos_ >= contents_.size()) {
+      contents.clear();
+      return absl::OkStatus();
+    }
+    if (pos_ == 0) {
+      contents = std::move(contents_);
+      contents_.clear();
+    } else {
+      contents = contents_.substr(pos_);
+    }
     pos_ = contents_.size();
-    return true;
+    return absl::OkStatus();
   }
 
-  bool ReadAll(std::vector<std::uint8_t>* contents) override {
-    if (pos_ >= contents_.size()) return false;
-    contents->assign(contents_.begin(), contents_.end());
-    pos_ = contents_.size();
-    contents_ = {};
-    return true;
+  absl::Status ReadAll(std::vector<std::uint8_t>& contents) override {
+    if (pos_ >= contents_.size()) {
+      contents.clear();
+      return absl::OkStatus();
+    }
+    contents.assign(contents_.begin() + pos_, contents_.end());
+    contents_.clear();
+    pos_ = 0;
+    return absl::OkStatus();
   }
 
   absl::StatusOr<std::size_t> Read(std::uint8_t* buf,
@@ -345,28 +443,14 @@ class StringReadableFile : public ReadableFile {
 
 }  // namespace
 
-std::unique_ptr<ReadableFile> NewReadableFile(absl::string_view filename,
-                                              bool is_binary) {
-  return std::make_unique<DefaultReadableFile>(filename, is_binary);
-}
-
-std::unique_ptr<WritableFile> NewWritableFile(absl::string_view filename,
-                                              bool is_binary) {
-  return std::make_unique<DefaultWritableFile>(filename, is_binary);
-}
-
-absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFileAsStatusOr(
+absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFile(
     absl::string_view filename, bool is_binary) {
-  auto fs = NewReadableFile(filename, is_binary);
-  ABSL_RETURN_IF_ERROR(fs->status());
-  return fs;
+  return DefaultReadableFile::Open(filename, is_binary);
 }
 
-absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFileAsStatusOr(
+absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFile(
     absl::string_view filename, bool is_binary) {
-  auto fs = NewWritableFile(filename, is_binary);
-  ABSL_RETURN_IF_ERROR(fs->status());
-  return fs;
+  return DefaultWritableFile::Open(filename, is_binary);
 }
 
 std::unique_ptr<ReadableFile> ReadableFileFromString(std::string contents) {
@@ -399,18 +483,14 @@ absl::StatusOr<std::vector<std::string>> Match(absl::string_view pattern) {
 
 absl::Status GetContents(absl::string_view filename, std::string* str,
                          bool is_binary) {
-  ABSL_ASSIGN_OR_RETURN(auto fs,
-                        NewReadableFileAsStatusOr(filename, is_binary));
-  if (!fs->ReadAll(str)) return absl::InternalError("ReadAll failed.");
-  return absl::OkStatus();
+  ABSL_ASSIGN_OR_RETURN(auto fs, NewReadableFile(filename, is_binary));
+  return fs->ReadAll(*str);
 }
 
 absl::Status GetContents(absl::string_view filename,
                          std::vector<std::uint8_t>* contents) {
-  ABSL_ASSIGN_OR_RETURN(
-      auto fs, NewReadableFileAsStatusOr(filename, /*is_binary=*/true));
-  if (!fs->ReadAll(contents)) return absl::InternalError("ReadAll failed.");
-  return absl::OkStatus();
+  ABSL_ASSIGN_OR_RETURN(auto fs, NewReadableFile(filename, /*is_binary=*/true));
+  return fs->ReadAll(*contents);
 }
 
 absl::StatusOr<std::string> GetContents(absl::string_view filename,
@@ -429,18 +509,16 @@ absl::StatusOr<std::vector<std::uint8_t>> GetBinaryContents(
 
 absl::Status SetContents(absl::string_view filename, absl::string_view str,
                          bool is_binary) {
-  ABSL_ASSIGN_OR_RETURN(auto fs,
-                        NewWritableFileAsStatusOr(filename, is_binary));
-  if (!fs->WriteString(str)) return absl::InternalError("WriteString failed.");
-  return absl::OkStatus();
+  ABSL_ASSIGN_OR_RETURN(auto fs, NewWritableFile(filename, is_binary));
+  ABSL_RETURN_IF_ERROR(fs->Write(str));
+  return fs->Close();
 }
 
 absl::Status SetContents(absl::string_view filename,
                          absl::Span<const std::uint8_t> contents) {
-  ABSL_ASSIGN_OR_RETURN(
-      auto fs, NewWritableFileAsStatusOr(filename, /*is_binary=*/true));
-  if (!fs->Write(contents)) return absl::InternalError("Write failed.");
-  return absl::OkStatus();
+  ABSL_ASSIGN_OR_RETURN(auto fs, NewWritableFile(filename, /*is_binary=*/true));
+  ABSL_RETURN_IF_ERROR(fs->Write(contents));
+  return fs->Close();
 }
 
 absl::Status GetTextProto(absl::string_view filename,

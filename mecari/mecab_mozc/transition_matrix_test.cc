@@ -53,9 +53,9 @@ TEST(TransitionMatrixTest, BasicTest) {
       }
     }
 
-    filesystem::NewWritableFile(matrix_filename)->WriteString(content);
-    filesystem::NewWritableFile(unk_filename)
-        ->WriteLine("KATAKANA,10,20,30,名詞,普通名詞,サ変可能");
+    ABSL_ASSERT_OK(filesystem::SetContents(matrix_filename, content));
+    ABSL_ASSERT_OK(filesystem::SetContents(
+        unk_filename, "KATAKANA,10,20,30,名詞,普通名詞,サ変可能\n"));
   }
 
   flatbuffers::FlatBufferBuilder fbb;

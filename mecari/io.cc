@@ -60,10 +60,13 @@ absl::Status ReadTextOrXzFileLines(absl::string_view path,
       fn(input_line);
     }
   } else {
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(path));
+    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(path));
     std::string line;
-    while (input->ReadLine(&line)) fn(line);
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+      if (!has_line) break;
+      fn(line);
+    }
   }
   return absl::OkStatus();
 }
@@ -77,10 +80,13 @@ absl::Status ReadTextOrXzFileLinesWithStatus(
       ABSL_RETURN_IF_ERROR(fn(input_line));
     }
   } else {
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(path));
+    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(path));
     std::string line;
-    while (input->ReadLine(&line)) ABSL_RETURN_IF_ERROR(fn(line));
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+      if (!has_line) break;
+      ABSL_RETURN_IF_ERROR(fn(line));
+    }
   }
   return absl::OkStatus();
 }
@@ -334,26 +340,31 @@ absl::Status LoadTrainingCorpusFromLTSV(absl::string_view filename,
 
 absl::Status SaveTrainingCorpusAsLTSV(absl::string_view filename,
                                       const TrainingCorpus& training_corpus) {
-  ABSL_ASSIGN_OR_RETURN(auto output,
-                        filesystem::NewWritableFileAsStatusOr(filename));
+  ABSL_ASSIGN_OR_RETURN(auto output, filesystem::NewWritableFile(filename));
 
   bool prev_eos = false;
   std::string token_ltsv;
   for (const auto& sentence : training_corpus.sentences()) {
     if (sentence.tokens().empty()) continue;
     const bool eos = sentence.tokens(sentence.tokens_size() - 1).eos();
-    if (prev_eos && !sentence.tokens(0).eos()) output->WriteLine("");
+    if (prev_eos && !sentence.tokens(0).eos()) {
+      ABSL_RETURN_IF_ERROR(output->WriteLine(""));
+    }
     for (const auto& token : sentence.tokens()) {
-      ABSL_RETURN_IF_ERROR(
-          ToLTSV(token, &token_ltsv, kLTSVCorpusSentenceFlags));
-      output->WriteLine(token_ltsv);
+      if (absl::Status status =
+              ToLTSV(token, &token_ltsv, kLTSVCorpusSentenceFlags);
+          !status.ok()) {
+        output->Close().IgnoreError();
+        return status;
+      }
+      ABSL_RETURN_IF_ERROR(output->WriteLine(token_ltsv));
       token_ltsv.clear();
     }
-    if (!eos) output->WriteLine("");
+    if (!eos) ABSL_RETURN_IF_ERROR(output->WriteLine(""));
     prev_eos = eos;
   }
 
-  return absl::OkStatus();
+  return output->Close();
 }
 
 namespace {
@@ -496,17 +507,20 @@ absl::StatusOr<TextDictionary> LoadTextDictionaryFromFile(
 
 absl::Status SaveTextDictionaryAsLTSV(absl::string_view filename,
                                       const TextDictionary& text_dictionary) {
-  auto output = filesystem::NewWritableFile(filename);
-  ABSL_RETURN_IF_ERROR(output->status());
+  ABSL_ASSIGN_OR_RETURN(auto output, filesystem::NewWritableFile(filename));
 
   std::string entry_ltsv;
   for (const auto& entry : text_dictionary.entries()) {
-    ABSL_RETURN_IF_ERROR(ToLTSV(entry, &entry_ltsv, kLTSVDictionaryFlags));
-    output->WriteLine(entry_ltsv);
+    if (absl::Status status = ToLTSV(entry, &entry_ltsv, kLTSVDictionaryFlags);
+        !status.ok()) {
+      output->Close().IgnoreError();
+      return status;
+    }
+    ABSL_RETURN_IF_ERROR(output->WriteLine(entry_ltsv));
     entry_ltsv.clear();
   }
 
-  return absl::OkStatus();
+  return output->Close();
 }
 
 absl::Status ConcatenateTextDictionaries(

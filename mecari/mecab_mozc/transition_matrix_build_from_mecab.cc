@@ -63,11 +63,11 @@ std::size_t GetIndex(std::size_t lsize, std::size_t lid, std::size_t rid) {
 absl::StatusOr<Matrix> ReadMatrixDefFile(absl::string_view matrix_def_file,
                                          flatbuffers::FlatBufferBuilder* fbb) {
   ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(matrix_def_file));
-  ABSL_RETURN_IF_ERROR(input->status());
+                        filesystem::NewReadableFile(matrix_def_file));
   std::string line;
 
-  RET_CHECK(input->ReadLine(&line));
+  ABSL_ASSIGN_OR_RETURN(const bool has_header, input->ReadLine(line));
+  RET_CHECK(has_header);
   const std::vector<absl::string_view> v = absl::StrSplit(line, ' ');
   RET_CHECK_EQ(v.size(), 2);
 
@@ -77,7 +77,9 @@ absl::StatusOr<Matrix> ReadMatrixDefFile(absl::string_view matrix_def_file,
 
   std::vector<std::int16_t> matrix(result.lsize * result.rsize, 0);
   int lid, rid, cost;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     const std::vector<absl::string_view> v = absl::StrSplit(line, ' ');
     RET_CHECK(absl::SimpleAtoi(v[0], &lid));
     RET_CHECK(absl::SimpleAtoi(v[1], &rid));
@@ -108,14 +110,16 @@ absl::StatusOr<Matrix> LoadMatrixFromConnectionSingleColumnTxt(
     std::unique_ptr<filesystem::ReadableFile>&& input,
     flatbuffers::FlatBufferBuilder& fbb) {
   std::string line;
-  RET_CHECK(input->ReadLine(&line));
+  ABSL_ASSIGN_OR_RETURN(const bool has_size, input->ReadLine(line));
+  RET_CHECK(has_size);
   uint32_t size;
   RET_CHECK(absl::SimpleAtoi(line, &size));
   const size_t len = size * size;
   auto matrix = gtl::MakeUniqueArrayForOverwrite<int16_t>(len);
   for (size_t i = 0; i < len; ++i) {
     uint32_t cost;
-    RET_CHECK(input->ReadLine(&line));
+    ABSL_ASSIGN_OR_RETURN(const bool has_cost, input->ReadLine(line));
+    RET_CHECK(has_cost);
     RET_CHECK(absl::SimpleAtoi(line, &cost));
     matrix[i] = -cost;
   }
@@ -128,12 +132,13 @@ absl::StatusOr<Matrix> LoadMatrixFromConnectionSingleColumnTxt(
 
 absl::StatusOr<UnkDef> ReadUnkDefFile(absl::string_view unk_def_file,
                                       flatbuffers::FlatBufferBuilder* fbb) {
-  auto input = filesystem::NewReadableFile(unk_def_file);
-  ABSL_RETURN_IF_ERROR(input->status());
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(unk_def_file));
   std::string line;
 
   UnkDef result;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     if (!absl::StrContains(line, "名詞,普通名詞,サ変可能")) continue;
     const auto w = util::csv::ParseLine(line).fields();
     RET_CHECK_GE(w.size(), 4);
@@ -194,10 +199,10 @@ BuildTransitionMatrixFromMeCabFiles(absl::string_view matrix_def_file,
     ABSL_ASSIGN_OR_RETURN(matrix,
                           LoadMatrixBin(std::move(matrix_bin_data), fbb));
   } else if (absl::EndsWith(matrix_def_file, ".bin")) {
-    ABSL_ASSIGN_OR_RETURN(auto file, filesystem::NewReadableFileAsStatusOr(
+    ABSL_ASSIGN_OR_RETURN(auto file, filesystem::NewReadableFile(
                                          matrix_def_file, /*is_binary=*/true));
     std::string matrix_bin_data;
-    RET_CHECK(file->ReadAll(&matrix_bin_data));
+    ABSL_RETURN_IF_ERROR(file->ReadAll(matrix_bin_data));
     ABSL_ASSIGN_OR_RETURN(matrix,
                           LoadMatrixBin(std::move(matrix_bin_data), fbb));
   } else if (absl::EndsWith(matrix_def_file, ".def")) {
@@ -221,8 +226,8 @@ BuildTransitionMatrixFromMozcConnectionSingleColumnTxt(
     flatbuffers::FlatBufferBuilder& fbb) {
   ABSL_ASSIGN_OR_RETURN(
       std::unique_ptr<filesystem::ReadableFile> file,
-      filesystem::NewReadableFileAsStatusOr(connection_single_column_txt_path,
-                                            /*is_binary=*/true));
+      filesystem::NewReadableFile(connection_single_column_txt_path,
+                                  /*is_binary=*/true));
   ABSL_ASSIGN_OR_RETURN(
       const Matrix matrix,
       LoadMatrixFromConnectionSingleColumnTxt(std::move(file), fbb));

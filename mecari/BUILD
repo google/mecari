@@ -913,7 +913,6 @@ cc_library(
     srcs = ["filesystem.cc"],
     hdrs = ["filesystem.h"],
     deps = [
-        "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_builder",
@@ -1004,6 +1003,7 @@ cc_test(
         ":filesystem",
         ":test_cc_proto",
         "//mecari/testing:mecari_test_main",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -1415,7 +1415,6 @@ cc_library(
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-        "@gloop//gloop/util/status:ret_check",
     ],
 )
 

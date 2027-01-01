@@ -84,10 +84,13 @@ std::pair<std::vector<Example>, std::vector<AlignmentWithEmissions>>
 ReadAlignedTsv(absl::string_view path) {
   std::vector<Example> pairs;
   std::vector<AlignmentWithEmissions> alignments;
-  auto file_or = mecari::filesystem::NewReadableFileAsStatusOr(path);
+  auto file_or = mecari::filesystem::NewReadableFile(path);
   QCHECK_OK(file_or.status());
   std::string line;
-  while ((*file_or)->ReadLine(&line)) {
+  while (true) {
+    const auto has_line = (*file_or)->ReadLine(line);
+    QCHECK_OK(has_line.status());
+    if (!*has_line) break;
     if (line.empty()) continue;
     auto parts = absl::StrSplit(line, '\t', absl::SkipEmpty());
     auto part_it = parts.begin();
@@ -117,16 +120,18 @@ ReadAlignedTsv(absl::string_view path) {
     pairs.push_back({std::string(surface), *romaji_from_kana});
     alignments.push_back(std::move(alignment));
   }
-  QCHECK_OK((*file_or)->status());
   return std::make_pair(std::move(pairs), std::move(alignments));
 }
 
 std::vector<Example> ReadTsv(absl::string_view path) {
   std::vector<Example> pairs;
-  auto file_or = mecari::filesystem::NewReadableFileAsStatusOr(path);
+  auto file_or = mecari::filesystem::NewReadableFile(path);
   QCHECK_OK(file_or.status());
   std::string line;
-  while ((*file_or)->ReadLine(&line)) {
+  while (true) {
+    const auto has_line = (*file_or)->ReadLine(line);
+    QCHECK_OK(has_line.status());
+    if (!*has_line) break;
     const std::vector<absl::string_view> parts =
         absl::StrSplit(line, '\t', absl::SkipEmpty());
     if (parts.size() != 2) continue;
@@ -136,22 +141,18 @@ std::vector<Example> ReadTsv(absl::string_view path) {
     pairs.push_back({std::string(absl::StripAsciiWhitespace(parts[0])),
                      *std::move(romaji)});
   }
-  QCHECK_OK((*file_or)->status());
   return pairs;
 }
 
 absl::Status WriteEvalErrors(absl::string_view path,
                              absl::Span<const EvalError> errors) {
-  ABSL_ASSIGN_OR_RETURN(auto out,
-                        mecari::filesystem::NewWritableFileAsStatusOr(path));
+  ABSL_ASSIGN_OR_RETURN(auto out, mecari::filesystem::NewWritableFile(path));
   for (const EvalError& error : errors) {
-    if (!out->WriteString(absl::StrCat(error.surface, "\t",
-                                       error.expected_romaji, "\t",
-                                       error.predicted_romaji, "\n"))) {
-      return out->status();
-    }
+    ABSL_RETURN_IF_ERROR(
+        out->Write(absl::StrCat(error.surface, "\t", error.expected_romaji,
+                                "\t", error.predicted_romaji, "\n")));
   }
-  return out->status();
+  return out->Close();
 }
 
 absl::Status Run() {

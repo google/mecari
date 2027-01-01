@@ -49,10 +49,13 @@ class NonSeekableReadableFile : public filesystem::ReadableFile {
  public:
   explicit NonSeekableReadableFile(std::string data) : data_(std::move(data)) {}
 
-  absl::Status status() const override { return absl::OkStatus(); }
-  bool ReadLine(std::string*) override { return false; }
-  bool ReadAll(std::string*) override { return false; }
-  bool ReadAll(std::vector<std::uint8_t>*) override { return false; }
+  absl::StatusOr<bool> ReadLine(std::string&) override { return false; }
+  absl::Status ReadAll(std::string&) override {
+    return absl::UnimplementedError("ReadAll is not supported.");
+  }
+  absl::Status ReadAll(std::vector<std::uint8_t>&) override {
+    return absl::UnimplementedError("ReadAll is not supported.");
+  }
 
   absl::StatusOr<std::size_t> Read(std::uint8_t* buf,
                                    std::size_t max_bytes) override {

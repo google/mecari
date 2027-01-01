@@ -284,8 +284,7 @@ absl::Status LoadUnidicDictionary(
     return absl::InvalidArgumentError(
         "PronAlignerData is required when pron_type is not kReadings");
   }
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(filename));
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(filename));
 
   auto is_space = [](const Entry& w) {
     return (w[4] == "記号" && w[5] == "空白");
@@ -350,7 +349,9 @@ absl::Status LoadUnidicDictionary(
 
   absl::flat_hash_set<std::string> imported;
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     while (!line.empty() && line.back() == '\r') line.resize(line.size() - 1);
     const auto w = util::csv::ParseLine(line).fields();
     RET_CHECK_GE(w.size(), 33);
@@ -477,11 +478,12 @@ absl::Status LoadNeologdDictionary(
 
   for (const auto& fn : files) {
     LOG(INFO) << "Loading " << fn;
-    ABSL_ASSIGN_OR_RETURN(auto input,
-                          filesystem::NewReadableFileAsStatusOr(fn));
+    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(fn));
 
     std::string line;
-    while (input->ReadLine(&line)) {
+    while (true) {
+      ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+      if (!has_line) break;
       const auto w = ::util::csv::ParseLine(line).fields();
 
       absl::string_view surface = w[0];

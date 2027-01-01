@@ -24,7 +24,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "gloop/util/status/ret_check.h"
 #include "mecari/filesystem.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
 
@@ -45,9 +44,9 @@ absl::StatusOr<OwnedPronAlignerData> OwnedPronAlignerData::Build(
 absl::StatusOr<OwnedPronAlignerData> LoadPronAlignerDataFromFile(
     absl::string_view filename) {
   auto buf = std::make_unique<std::string>();
-  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFileAsStatusOr(
-                                        filename, /*is_binary=*/true));
-  RET_CHECK(input->ReadAll(buf.get()));
+  ABSL_ASSIGN_OR_RETURN(
+      auto input, filesystem::NewReadableFile(filename, /*is_binary=*/true));
+  ABSL_RETURN_IF_ERROR(input->ReadAll(*buf));
   return OwnedPronAlignerData::Build(std::move(buf));
 }
 

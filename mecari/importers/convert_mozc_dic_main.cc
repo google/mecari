@@ -248,10 +248,12 @@ absl::StatusOr<absl::flat_hash_map<int, std::string>> LoadIdDef(
     absl::string_view path) {
   absl::flat_hash_map<int, std::string> result;
   ABSL_ASSIGN_OR_RETURN(std::unique_ptr<filesystem::ReadableFile> input,
-                        filesystem::NewReadableFileAsStatusOr(path));
+                        filesystem::NewReadableFile(path));
   LOG(INFO) << "Loading id.def";
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     const std::vector<std::string> w = absl::StrSplit(line, ' ');
     RET_CHECK_GE(w.size(), 2);
     int id;
@@ -284,12 +286,13 @@ absl::StatusOr<TextDictionary> LoadDictionaryFile(
     absl::string_view path, const absl::flat_hash_map<int, std::string>& pos_id,
     const JapaneseAnalyzerLinear<JapaneseLatticeMecari>& analyzer,
     const japanese_pron_aligner::PronAlignerData& pron_aligner_data) {
-  ABSL_ASSIGN_OR_RETURN(auto input,
-                        filesystem::NewReadableFileAsStatusOr(path));
+  ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFile(path));
   TextDictionary out;
 
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     MozcDictionaryEntry mozc_entry;
     ABSL_ASSIGN_OR_RETURN(mozc_entry,
                           MozcDictionaryEntry::CreateFromTSVOrLTSVLine(line));

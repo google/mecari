@@ -69,7 +69,9 @@ absl::Status AddMappingsFromTsvFile(
         out) {
   std::string line_buffer;
   std::size_t line_num = 0;
-  while (file->ReadLine(&line_buffer)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, file->ReadLine(line_buffer));
+    if (!has_line) break;
     ++line_num;
     absl::string_view line = line_buffer;
     if (line.empty() || line.front() == '#') continue;
@@ -93,8 +95,8 @@ LoadMappingsFromTsvFiles(absl::string_view paths_patterns) {
   absl::flat_hash_map<std::string, std::pair<std::string, std::string>> result;
   ABSL_ASSIGN_OR_RETURN(auto filenames, io::GetFilenames(paths_patterns));
   for (const absl::string_view path : filenames) {
-    ABSL_ASSIGN_OR_RETURN(auto file, filesystem::NewReadableFileAsStatusOr(
-                                         path, /*is_binary=*/true));
+    ABSL_ASSIGN_OR_RETURN(
+        auto file, filesystem::NewReadableFile(path, /*is_binary=*/true));
     ABSL_RETURN_IF_ERROR(
         AddMappingsFromTsvFile(path, std::move(file), &result));
   }
@@ -109,7 +111,9 @@ absl::Status AddStringsFromTxtFile(
     std::vector<std::string>* out) {
   std::string line_buffer;
   std::size_t line_num = 0;
-  while (file->ReadLine(&line_buffer)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, file->ReadLine(line_buffer));
+    if (!has_line) break;
     ++line_num;
     absl::string_view line = line_buffer;
     if (line.empty() || line.front() == '#') continue;
@@ -124,8 +128,8 @@ absl::StatusOr<std::vector<std::string>> LoadStringsFromTxtFiles(
   std::vector<std::string> result;
   ABSL_ASSIGN_OR_RETURN(auto filenames, io::GetFilenames(paths_patterns));
   for (const absl::string_view path : filenames) {
-    ABSL_ASSIGN_OR_RETURN(auto file, filesystem::NewReadableFileAsStatusOr(
-                                         path, /*is_binary=*/true));
+    ABSL_ASSIGN_OR_RETURN(
+        auto file, filesystem::NewReadableFile(path, /*is_binary=*/true));
     ABSL_RETURN_IF_ERROR(AddStringsFromTxtFile(path, std::move(file), &result));
   }
   return result;

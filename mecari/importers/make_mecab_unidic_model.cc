@@ -101,7 +101,7 @@ absl::StatusOr<DefaultMecabAttributes> ParseUnkAttributes(
 absl::StatusOr<UnkDefaultMecabAttributes> ReadDefaultMecabAttributes(
     absl::string_view unk_def_file) {
   ABSL_ASSIGN_OR_RETURN(std::unique_ptr<filesystem::ReadableFile> input,
-                        filesystem::NewReadableFileAsStatusOr(unk_def_file));
+                        filesystem::NewReadableFile(unk_def_file));
   std::optional<DefaultMecabAttributes> regular;
   std::optional<DefaultMecabAttributes> special_pron;
   std::optional<DefaultMecabAttributes> sahen;
@@ -113,7 +113,9 @@ absl::StatusOr<UnkDefaultMecabAttributes> ReadDefaultMecabAttributes(
   std::optional<DefaultMecabAttributes> interjection;
 
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     while (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty()) continue;
     const auto w = util::csv::ParseLine(line).fields();

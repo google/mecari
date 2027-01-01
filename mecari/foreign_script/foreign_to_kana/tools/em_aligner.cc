@@ -152,10 +152,11 @@ absl::Status EMAligner::Train(absl::Span<const TrainingPair> input) {
 }
 absl::Status EMAligner::LoadSupervisedAlignments(absl::string_view path) {
   absl::flat_hash_set<std::string> unique_tokens;
-  ABSL_ASSIGN_OR_RETURN(auto file,
-                        mecari::filesystem::NewReadableFileAsStatusOr(path));
+  ABSL_ASSIGN_OR_RETURN(auto file, mecari::filesystem::NewReadableFile(path));
   std::string line;
-  while (file->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSIGN_OR_RETURN(const bool has_line, file->ReadLine(line));
+    if (!has_line) break;
     const std::vector<absl::string_view> parts =
         absl::StrSplit(line, '\t', absl::SkipEmpty());
 
@@ -215,7 +216,6 @@ absl::Status EMAligner::LoadSupervisedAlignments(absl::string_view path) {
     }
     supervised_alignments_[surface] = std::move(alignment);
   }
-  ABSL_RETURN_IF_ERROR(file->status());
   LOG(INFO) << "Loaded " << supervised_alignments_.size()
             << " supervised alignments (" << unique_tokens.size()
             << " unique grapheme-romaji token pairs)";

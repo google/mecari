@@ -43,7 +43,7 @@ std::string GetInlineFilename(absl::string_view text) {
   const std::string filename =
       absl::StrCat(::testing::TempDir(), "/",
                    farmhash::farmhashna::Hash64(text.data(), text.size()));
-  filesystem::NewWritableFile(filename)->WriteString(text);
+  ABSL_EXPECT_OK(filesystem::SetContents(filename, text));
   return filename;
 }
 

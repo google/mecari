@@ -16,10 +16,10 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
@@ -43,29 +43,33 @@ TEST(FilesystemTest, DefaultFilesystemTest) {
       "test"};
 
   {
-    auto output = filesystem::NewWritableFile(
-        absl::StrCat(::testing::TempDir(), "/test_file"));
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto output, filesystem::NewWritableFile(
+                         absl::StrCat(::testing::TempDir(), "/test_file")));
     for (std::size_t i = 0; i < kData.size(); ++i) {
-      output->WriteLine(kData[i]);
+      ABSL_EXPECT_OK(output->WriteLine(kData[i]));
     }
+    ABSL_EXPECT_OK(output->Close());
   }
 
   {
-    auto input = filesystem::NewReadableFile(
-        absl::StrCat(::testing::TempDir(), "/test_file"));
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto input, filesystem::NewReadableFile(
+                        absl::StrCat(::testing::TempDir(), "/test_file")));
     std::string line;
     for (std::size_t i = 0; i < kData.size(); ++i) {
-      EXPECT_TRUE(input->ReadLine(&line));
+      EXPECT_THAT(input->ReadLine(line), IsOkAndHolds(true));
       EXPECT_EQ(kData[i], line);
     }
-    EXPECT_FALSE(input->ReadLine(&line));
+    EXPECT_THAT(input->ReadLine(line), IsOkAndHolds(false));
   }
 
   {
-    auto input = filesystem::NewReadableFile(
-        absl::StrCat(::testing::TempDir(), "/test_file"));
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto input, filesystem::NewReadableFile(
+                        absl::StrCat(::testing::TempDir(), "/test_file")));
     std::string buf;
-    EXPECT_TRUE(input->ReadAll(&buf));
+    ABSL_EXPECT_OK(input->ReadAll(buf));
     EXPECT_EQ(buf, absl::StrJoin(kData, "\n") + "\n");
   }
 }
@@ -74,9 +78,10 @@ TEST(FilesystemTest, ReadAllHandlesEmptyBinaryAndPartialReads) {
   const std::string empty_path = absl::StrCat(::testing::TempDir(), "/empty");
   ABSL_ASSERT_OK(filesystem::SetContents(empty_path, "", /*is_binary=*/true));
   {
-    auto input = filesystem::NewReadableFile(empty_path, /*is_binary=*/true);
+    ABSL_ASSERT_OK_AND_ASSIGN(auto input, filesystem::NewReadableFile(
+                                              empty_path, /*is_binary=*/true));
     std::string buf = "stale";
-    EXPECT_TRUE(input->ReadAll(&buf));
+    ABSL_EXPECT_OK(input->ReadAll(buf));
     EXPECT_TRUE(buf.empty());
   }
 
@@ -88,15 +93,17 @@ TEST(FilesystemTest, ReadAllHandlesEmptyBinaryAndPartialReads) {
   ABSL_ASSERT_OK(
       filesystem::SetContents(bin_path, payload, /*is_binary=*/true));
   {
-    auto input = filesystem::NewReadableFile(bin_path, /*is_binary=*/true);
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto input, filesystem::NewReadableFile(bin_path, /*is_binary=*/true));
     std::string buf;
-    EXPECT_TRUE(input->ReadAll(&buf));
+    ABSL_EXPECT_OK(input->ReadAll(buf));
     EXPECT_EQ(buf, payload);
   }
   {
-    auto input = filesystem::NewReadableFile(bin_path, /*is_binary=*/true);
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto input, filesystem::NewReadableFile(bin_path, /*is_binary=*/true));
     std::vector<std::uint8_t> bytes;
-    EXPECT_TRUE(input->ReadAll(&bytes));
+    ABSL_EXPECT_OK(input->ReadAll(bytes));
     EXPECT_EQ(bytes.size(), payload.size());
     EXPECT_EQ(std::string(bytes.begin(), bytes.end()), payload);
   }
@@ -104,12 +111,13 @@ TEST(FilesystemTest, ReadAllHandlesEmptyBinaryAndPartialReads) {
   const std::string lines_path = absl::StrCat(::testing::TempDir(), "/lines");
   ABSL_ASSERT_OK(filesystem::SetContents(lines_path, "first\nsecond\nthird\n"));
   {
-    auto input = filesystem::NewReadableFile(lines_path);
+    ABSL_ASSERT_OK_AND_ASSIGN(auto input,
+                              filesystem::NewReadableFile(lines_path));
     std::string first_line;
-    EXPECT_TRUE(input->ReadLine(&first_line));
+    EXPECT_THAT(input->ReadLine(first_line), IsOkAndHolds(true));
     EXPECT_EQ(first_line, "first");
     std::string rest;
-    EXPECT_TRUE(input->ReadAll(&rest));
+    ABSL_EXPECT_OK(input->ReadAll(rest));
     EXPECT_EQ(rest, "second\nthird\n");
   }
 }
@@ -149,34 +157,25 @@ TEST(FilesystemTest, ReadSizeAndSeek) {
   };
 
   ABSL_ASSERT_OK_AND_ASSIGN(
-      auto disk_file,
-      filesystem::NewReadableFileAsStatusOr(path, /*is_binary=*/true));
+      auto disk_file, filesystem::NewReadableFile(path, /*is_binary=*/true));
   verify(*disk_file);
 
   auto str_file = filesystem::ReadableFileFromString(payload);
   verify(*str_file);
   EXPECT_FALSE(str_file->Seek(payload.size() + 1));
 
-  // Missing file reports error status on Read() and returns false on ReadAll().
-  auto missing_file = filesystem::NewReadableFile(
-      absl::StrCat(::testing::TempDir(), "/definitely_missing_file.bin"),
-      /*is_binary=*/true);
-  EXPECT_FALSE(missing_file->status().ok());
-  std::uint8_t tmp[4];
-  EXPECT_FALSE(missing_file->Read(tmp, sizeof(tmp)).ok());
-  std::string missing_str;
-  EXPECT_FALSE(missing_file->ReadAll(&missing_str));
-  std::vector<std::uint8_t> missing_vec;
-  EXPECT_FALSE(missing_file->ReadAll(&missing_vec));
-
-  // Opening a directory must fail cleanly without allocating or aborting.
-  auto dir_file =
-      filesystem::NewReadableFile(::testing::TempDir(), /*is_binary=*/true);
-  EXPECT_FALSE(dir_file->status().ok());
-  EXPECT_EQ(dir_file->Size(), std::nullopt);
-  EXPECT_FALSE(dir_file->Read(tmp, sizeof(tmp)).ok());
-  EXPECT_FALSE(dir_file->ReadAll(&missing_str));
-  EXPECT_FALSE(dir_file->ReadAll(&missing_vec));
+  // Missing file and directory fail at open time.
+  EXPECT_FALSE(
+      filesystem::NewReadableFile(
+          absl::StrCat(::testing::TempDir(), "/definitely_missing_file.bin"),
+          /*is_binary=*/true)
+          .ok());
+  EXPECT_FALSE(
+      filesystem::NewReadableFile(::testing::TempDir(), /*is_binary=*/true)
+          .ok());
+  EXPECT_FALSE(filesystem::NewWritableFile(
+                   absl::StrCat(::testing::TempDir(), "/no_such_dir/out.txt"))
+                   .ok());
 }
 
 TEST(FilesystemTest, SetGetContentsTest) {
@@ -238,6 +237,164 @@ TEST(FilesystemTest, DeleteTest) {
   ABSL_EXPECT_OK(filesystem::Delete(path));
   EXPECT_THAT(filesystem::Exists(path), absl_testing::IsOkAndHolds(false));
 }
+
+TEST(FilesystemTest, CloseRejectsFurtherWritesAndDoubleClose) {
+  const std::string path = absl::StrCat(::testing::TempDir(), "/closed.txt");
+  ABSL_ASSERT_OK_AND_ASSIGN(auto output, filesystem::NewWritableFile(path));
+  ABSL_EXPECT_OK(output->Write("hello"));
+  ABSL_EXPECT_OK(output->Close());
+  EXPECT_EQ(output->Close().code(), absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(output->Write("more").code(),
+            absl::StatusCode::kFailedPrecondition);
+  EXPECT_EQ(output->WriteLine("y").code(),
+            absl::StatusCode::kFailedPrecondition);
+  const std::vector<std::uint8_t> bytes = {'x'};
+  EXPECT_EQ(output->Write(bytes).code(), absl::StatusCode::kFailedPrecondition);
+
+  std::string contents;
+  ABSL_ASSERT_OK(filesystem::GetContents(path, &contents));
+  EXPECT_EQ(contents, "hello");
+}
+
+TEST(FilesystemTest, ReadLineReturnsFalseAtEofWithoutTrailingNewline) {
+  const std::string path = absl::StrCat(::testing::TempDir(), "/eof.txt");
+  ABSL_ASSERT_OK(filesystem::SetContents(path, "only"));
+  ABSL_ASSERT_OK_AND_ASSIGN(auto input, filesystem::NewReadableFile(path));
+  std::string line;
+  EXPECT_THAT(input->ReadLine(line), IsOkAndHolds(true));
+  EXPECT_EQ(line, "only");
+  EXPECT_THAT(input->ReadLine(line), IsOkAndHolds(false));
+}
+
+TEST(FilesystemTest, ReadAllClearsOutputAndHandlesSeekPastEof) {
+  const std::string path =
+      absl::StrCat(::testing::TempDir(), "/seek_past_eof.txt");
+  ABSL_ASSERT_OK(filesystem::SetContents(path, "abc", /*is_binary=*/true));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto input, filesystem::NewReadableFile(path, /*is_binary=*/true));
+
+  std::string text = "stale";
+  ABSL_EXPECT_OK(input->ReadAll(text));
+  EXPECT_EQ(text, "abc");
+
+  ASSERT_TRUE(input->Seek(100));
+  text = "stale";
+  ABSL_EXPECT_OK(input->ReadAll(text));
+  EXPECT_TRUE(text.empty());
+
+  ASSERT_TRUE(input->Seek(100));
+  std::vector<std::uint8_t> bytes = {'x'};
+  ABSL_EXPECT_OK(input->ReadAll(bytes));
+  EXPECT_TRUE(bytes.empty());
+
+  const std::string empty_path =
+      absl::StrCat(::testing::TempDir(), "/empty_read_all.txt");
+  ABSL_ASSERT_OK(filesystem::SetContents(empty_path, "", /*is_binary=*/true));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto empty_input,
+      filesystem::NewReadableFile(empty_path, /*is_binary=*/true));
+  text = "stale";
+  ABSL_EXPECT_OK(empty_input->ReadAll(text));
+  EXPECT_TRUE(text.empty());
+}
+
+TEST(FilesystemTest, RejectsEmbeddedNulAndAllowsEmptySpan) {
+  const std::string with_nul = absl::StrCat(::testing::TempDir(), "/file",
+                                            absl::string_view("\0", 1), ".txt");
+  EXPECT_EQ(filesystem::NewReadableFile(with_nul).status().code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(filesystem::NewWritableFile(with_nul).status().code(),
+            absl::StatusCode::kInvalidArgument);
+
+  constexpr char kStdinNul[] = "/dev/stdin\0extra";
+  EXPECT_EQ(filesystem::NewReadableFile(absl::string_view(kStdinNul, 16))
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+
+  constexpr char kStdoutNul[] = "/dev/stdout\0extra";
+  EXPECT_EQ(filesystem::NewWritableFile(absl::string_view(kStdoutNul, 17))
+                .status()
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+
+  const std::string empty_span_path =
+      absl::StrCat(::testing::TempDir(), "/empty_span.bin");
+  ABSL_EXPECT_OK(
+      filesystem::SetContents(empty_span_path, std::vector<std::uint8_t>{}));
+  std::vector<std::uint8_t> out;
+  ABSL_EXPECT_OK(filesystem::GetContents(empty_span_path, &out));
+  EXPECT_TRUE(out.empty());
+}
+
+TEST(FilesystemTest, LegacyCompatibilityShims) {
+  const std::string path = absl::StrCat(::testing::TempDir(), "/legacy.txt");
+  ABSL_ASSERT_OK_AND_ASSIGN(auto output,
+                            filesystem::NewWritableFileAsStatusOr(path));
+  EXPECT_TRUE(output->WriteString("first\nsecond\n"));
+  ABSL_EXPECT_OK(output->status());
+  ABSL_EXPECT_OK(output->Close());
+  EXPECT_FALSE(output->WriteString("after_close"));
+  EXPECT_EQ(output->status().code(), absl::StatusCode::kFailedPrecondition);
+
+  ABSL_ASSERT_OK_AND_ASSIGN(auto input,
+                            filesystem::NewReadableFileAsStatusOr(path));
+  std::string line;
+  EXPECT_TRUE(input->ReadLine(&line));
+  EXPECT_EQ(line, "first");
+  EXPECT_TRUE(input->ReadLine(&line));
+  EXPECT_EQ(line, "second");
+  EXPECT_FALSE(input->ReadLine(&line));
+  ABSL_EXPECT_OK(input->status());
+}
+
+#ifdef __linux__
+TEST(FilesystemTest, WriteAndCloseReturnErrorsOnDevFull) {
+  auto small_or = filesystem::NewWritableFile("/dev/full", /*is_binary=*/true);
+  if (!small_or.ok()) {
+    GTEST_SKIP() << "/dev/full unavailable: " << small_or.status();
+  }
+  const absl::Status write_status = (*small_or)->Write("hello");
+  const absl::Status close_status = (*small_or)->Close();
+  EXPECT_TRUE(!write_status.ok() || !close_status.ok());
+
+  const std::string large_payload(1024 * 1024, 'a');
+  {
+    ABSL_ASSERT_OK_AND_ASSIGN(auto large, filesystem::NewWritableFile(
+                                              "/dev/full", /*is_binary=*/true));
+    if (large->Write(large_payload).ok()) {
+      // Some backends defer reporting ferror() until Close().
+      EXPECT_FALSE(large->Close().ok());
+    }
+    // When Write() fails, skipping Close() must not abort on destruction.
+  }
+
+  EXPECT_FALSE(
+      filesystem::SetContents("/dev/full", "hello", /*is_binary=*/true).ok());
+  EXPECT_FALSE(
+      filesystem::SetContents("/dev/full", large_payload, /*is_binary=*/true)
+          .ok());
+  const std::vector<std::uint8_t> bytes = {1, 2, 3};
+  EXPECT_FALSE(filesystem::SetContents("/dev/full", bytes).ok());
+}
+
+TEST(FilesystemTest, ReadErrorsAreReturnedDirectly) {
+  auto input_or =
+      filesystem::NewReadableFile("/proc/self/mem", /*is_binary=*/true);
+  if (!input_or.ok()) {
+    GTEST_SKIP() << "/proc/self/mem unavailable: " << input_or.status();
+  }
+  std::string line = "stale";
+  EXPECT_FALSE((*input_or)->ReadLine(line).ok());
+  EXPECT_TRUE(line.empty());
+
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto input_read,
+      filesystem::NewReadableFile("/proc/self/mem", /*is_binary=*/true));
+  std::uint8_t buf[16];
+  EXPECT_FALSE(input_read->Read(buf, sizeof(buf)).ok());
+}
+#endif  // __linux__
 
 }  // namespace
 }  // namespace mecari

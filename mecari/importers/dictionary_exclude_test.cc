@@ -206,10 +206,12 @@ TEST(DictionaryExcludeTest, CheckedInUnidicExcludeTsvLoadsCleanly) {
       LoadDictionaryExcludeList(path, /*allow_surface_only=*/true));
 
   ABSL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<filesystem::ReadableFile> input,
-                            filesystem::NewReadableFileAsStatusOr(path));
+                            filesystem::NewReadableFile(path));
   std::size_t data_lines = 0;
   std::string line;
-  while (input->ReadLine(&line)) {
+  while (true) {
+    ABSL_ASSERT_OK_AND_ASSIGN(const bool has_line, input->ReadLine(line));
+    if (!has_line) break;
     const absl::string_view trimmed = absl::StripAsciiWhitespace(line);
     if (trimmed.empty() || absl::StartsWith(trimmed, "#")) continue;
     ++data_lines;

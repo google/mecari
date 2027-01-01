@@ -115,25 +115,23 @@ absl::Status Run() {
 
   // Write flatbuffer
   {
-    auto output = filesystem::NewWritableFileAsStatusOr(
-                      absl::GetFlag(FLAGS_output), /*is_binary=*/true)
-                      .value();
     flatbuffers::FlatBufferBuilder fbb;
     const auto fb_map = suffix_word_map_builder.BuildFlatBuffer(&fbb);
     ABSL_ASSIGN_OR_RETURN(const auto fb_rules,
                           ToFlatBuffer(&fbb, rules_proto, pron_type));
     fbb.Finish(CreateSuffixWordVerbalizerData(fbb, fb_map, fb_rules));
-    output->Write(reinterpret_cast<const char*>(fbb.GetBufferPointer()),
-                  fbb.GetSize());
+    ABSL_RETURN_IF_ERROR(filesystem::SetContents(
+        absl::GetFlag(FLAGS_output), fbb.GetBufferPointer(), fbb.GetSize()));
   }
 
   // Write the map as text (for debugging)
   const std::string output_text_path = absl::GetFlag(FLAGS_output_map_text);
   if (!output_text_path.empty()) {
-    auto out_file = filesystem::NewWritableFileAsStatusOr(output_text_path,
-                                                          /*is_binary=*/true)
-                        .value();
+    ABSL_ASSIGN_OR_RETURN(
+        auto out_file,
+        filesystem::NewWritableFile(output_text_path, /*is_binary=*/true));
     ABSL_RETURN_IF_ERROR(suffix_word_map_builder.Print(out_file.get()));
+    ABSL_RETURN_IF_ERROR(out_file->Close());
   }
 
   return absl::OkStatus();

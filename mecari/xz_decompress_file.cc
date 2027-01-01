@@ -102,9 +102,8 @@ absl::Status XzDecompressFile(filesystem::ReadableFile& file,
 
 absl::Status XzDecompressFile(absl::string_view path, std::string& decompressed,
                               std::size_t buffer_size) {
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<filesystem::ReadableFile> file,
-      filesystem::NewReadableFileAsStatusOr(path, /*is_binary=*/true));
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<filesystem::ReadableFile> file,
+                        filesystem::NewReadableFile(path, /*is_binary=*/true));
   return XzDecompressFile(*file, decompressed, buffer_size);
 }
 
@@ -117,9 +116,8 @@ absl::Status XzDecompressFile(filesystem::ReadableFile& file,
 absl::Status XzDecompressFile(absl::string_view path,
                               std::vector<std::uint8_t>& decompressed,
                               std::size_t buffer_size) {
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<filesystem::ReadableFile> file,
-      filesystem::NewReadableFileAsStatusOr(path, /*is_binary=*/true));
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<filesystem::ReadableFile> file,
+                        filesystem::NewReadableFile(path, /*is_binary=*/true));
   return XzDecompressFile(*file, decompressed, buffer_size);
 }
 

@@ -22,7 +22,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
-#include "gloop/util/status/ret_check.h"
 #include "mecari/filesystem.h"
 #include "mecari/japanese_lattice_populator_resources.h"
 #include "mecari/japanese_lattice_populator_resources_loader.h"
@@ -36,9 +35,9 @@ LoadJapaneseLatticePopulatorResourcesFromModelFile(absl::string_view filename) {
   if (absl::EndsWith(filename, ".xz")) {
     ABSL_RETURN_IF_ERROR(XzDecompressFile(filename, *buf));
   } else {
-    ABSL_ASSIGN_OR_RETURN(auto input, filesystem::NewReadableFileAsStatusOr(
-                                          filename, /*is_binary=*/true));
-    RET_CHECK(input->ReadAll(buf.get()));
+    ABSL_ASSIGN_OR_RETURN(
+        auto input, filesystem::NewReadableFile(filename, /*is_binary=*/true));
+    ABSL_RETURN_IF_ERROR(input->ReadAll(*buf));
   }
 
   return LoadJapaneseLatticePopulatorResourcesFromModelData(std::move(buf));

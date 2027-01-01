@@ -164,14 +164,14 @@ absl::Status WriteSentence(const AnnotatedSentence& sentence,
       for (const auto& token : sentence.tokens()) {
         ABSL_ASSIGN_OR_RETURN(std::string ltsv,
                               ToLTSV(token, kLTSVCorpusSentenceFlags));
-        output->WriteLine(ltsv);
+        ABSL_RETURN_IF_ERROR(output->WriteLine(ltsv));
       }
-      output->WriteString("\n");
+      ABSL_RETURN_IF_ERROR(output->Write("\n"));
     } break;
     case CorpusFormat::MCORPUS: {
       std::ostringstream out;
       ABSL_RETURN_IF_ERROR(SerializeMcorpusLine(sentence, &out));
-      output->WriteString(out.str());
+      ABSL_RETURN_IF_ERROR(output->Write(out.str()));
     } break;
   }
   return absl::OkStatus();
@@ -179,10 +179,8 @@ absl::Status WriteSentence(const AnnotatedSentence& sentence,
 
 template <typename AnalyzerT>
 absl::Status ProcessPlainText(const AnalyzerT& analyzer, const Config& config) {
-  auto input = NewReadableFile(config.input_path);
-  auto output = NewWritableFile(config.output_path);
-  CHECK_OK(input->status());
-  CHECK_OK(output->status());
+  ABSL_ASSIGN_OR_RETURN(auto input, NewReadableFile(config.input_path));
+  ABSL_ASSIGN_OR_RETURN(auto output, NewWritableFile(config.output_path));
   {
     thread::TreeOptions tree_options;
     tree_options.set_max_cpu_slots(thread::DefaultDomain()->max_concurrency());
@@ -209,7 +207,10 @@ absl::Status ProcessPlainText(const AnalyzerT& analyzer, const Config& config) {
       thread::BoundedBundle tasks(NumCPUs());
       std::string line;
       size_t current_index = 0;
-      while (input->ReadLine(&line)) {
+      while (true) {
+        const auto has_line = input->ReadLine(line);
+        CHECK_OK(has_line.status());
+        if (!*has_line) break;
         if (line.empty()) continue;
         size_t index = current_index++;
         tasks.Add([&analyzer, &config, line = std::move(line), &results_channel,
@@ -223,7 +224,7 @@ absl::Status ProcessPlainText(const AnalyzerT& analyzer, const Config& config) {
       consumer.Join();
     })->Join();
   }
-  return absl::OkStatus();
+  return output->Close();
 }
 
 template <typename AnalyzerT>
@@ -231,7 +232,7 @@ absl::Status ProcessCorpus(const AnalyzerT& analyzer, const Config& config) {
   TrainingCorpus corpus;
   // TODO: The input file(s) should be streamed in.
   CHECK_OK(io::LoadTrainingCorpusFromFile(config.input_path, &corpus));
-  auto output = NewWritableFile(config.output_path);
+  ABSL_ASSIGN_OR_RETURN(auto output, NewWritableFile(config.output_path));
   {
     thread::TreeOptions tree_options;
     tree_options.set_max_cpu_slots(thread::DefaultDomain()->max_concurrency());
@@ -276,7 +277,7 @@ absl::Status ProcessCorpus(const AnalyzerT& analyzer, const Config& config) {
       consumer.Join();
     })->Join();
   }
-  return absl::OkStatus();
+  return output->Close();
 }
 
 }  // namespace

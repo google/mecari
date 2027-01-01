@@ -34,17 +34,15 @@ namespace filesystem {
 
 class ReadableFile {
  public:
-  ReadableFile() {}
-  explicit ReadableFile(absl::string_view filename, bool is_binary = false) {}
-  virtual ~ReadableFile() {}
+  ReadableFile() = default;
+  virtual ~ReadableFile() = default;
 
-  virtual absl::Status status() const = 0;
+  // Reads the next line into `line` (without the trailing '\n'). Returns true
+  // if a line was read, false on EOF, or an error status.
+  virtual absl::StatusOr<bool> ReadLine(std::string& line) = 0;
 
-  // Does not include the \n at the end of the line.
-  virtual bool ReadLine(std::string* line) = 0;
-
-  virtual bool ReadAll(std::string* contents) = 0;
-  virtual bool ReadAll(std::vector<std::uint8_t>* contents) = 0;
+  virtual absl::Status ReadAll(std::string& contents) = 0;
+  virtual absl::Status ReadAll(std::vector<std::uint8_t>& contents) = 0;
 
   // Reads up to `max_bytes` bytes into `buf`. Returns the number of bytes read
   // (0 on EOF), or an error status.
@@ -57,33 +55,68 @@ class ReadableFile {
   // Seeks to an absolute byte offset from the start of the file. Returns false
   // if seeking is unsupported or fails.
   virtual bool Seek(std::size_t offset) { return false; }
+
+  // Temporary compatibility shims; remove once tenji migrates.
+  absl::Status status() const { return legacy_status_; }
+  bool ReadLine(std::string* line) {
+    if (!legacy_status_.ok()) return false;
+    const absl::StatusOr<bool> has_line = ReadLine(*line);
+    if (!has_line.ok()) {
+      legacy_status_ = has_line.status();
+      return false;
+    }
+    return *has_line;
+  }
+
+ private:
+  absl::Status legacy_status_;
 };
 
 class WritableFile {
  public:
-  WritableFile() {}
-  explicit WritableFile(absl::string_view filename, bool is_binary = false) {}
-  virtual ~WritableFile() {}
+  WritableFile() = default;
+  virtual ~WritableFile() = default;
 
-  virtual absl::Status status() const = 0;
-  virtual bool Write(const char* str, int size) = 0;
-  virtual bool Write(absl::Span<const std::uint8_t> data) {
-    return Write(reinterpret_cast<const char*>(data.data()), data.size());
+  virtual absl::Status Write(absl::string_view text) = 0;
+  virtual absl::Status Write(absl::Span<const std::uint8_t> data) {
+    return Write(absl::string_view(reinterpret_cast<const char*>(data.data()),
+                                   data.size()));
   }
-  virtual bool WriteString(absl::string_view text) = 0;
-  virtual bool WriteLine(absl::string_view text) = 0;
+  virtual absl::Status WriteLine(absl::string_view text) = 0;
+
+  // Flushes buffered data and closes the underlying file. Subsequent calls to
+  // Write* or Close return FailedPreconditionError. Destroying an unclosed
+  // handle without a prior failed write may abort if flushing or closing fails.
+  virtual absl::Status Close() = 0;
+
+  // Temporary compatibility shims; remove once tenji migrates.
+  absl::Status status() const { return legacy_status_; }
+  bool WriteString(absl::string_view text) {
+    if (!legacy_status_.ok()) return false;
+    legacy_status_ = Write(text);
+    return legacy_status_.ok();
+  }
+
+ private:
+  absl::Status legacy_status_;
 };
 
-std::unique_ptr<ReadableFile> NewReadableFile(absl::string_view filename,
-                                              bool is_binary = false);
-std::unique_ptr<WritableFile> NewWritableFile(absl::string_view filename,
-                                              bool is_binary = false);
-
-absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFileAsStatusOr(
+absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFile(
     absl::string_view filename, bool is_binary = false);
 
-absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFileAsStatusOr(
+absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFile(
     absl::string_view filename, bool is_binary = false);
+
+// Temporary compatibility shims; remove once tenji migrates.
+inline absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFileAsStatusOr(
+    absl::string_view filename, bool is_binary = false) {
+  return NewReadableFile(filename, is_binary);
+}
+
+inline absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFileAsStatusOr(
+    absl::string_view filename, bool is_binary = false) {
+  return NewWritableFile(filename, is_binary);
+}
 
 std::unique_ptr<ReadableFile> ReadableFileFromString(std::string contents);
 

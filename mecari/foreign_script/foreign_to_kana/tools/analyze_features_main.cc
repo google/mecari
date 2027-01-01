@@ -182,17 +182,18 @@ void Run() {
     });
   }
 
-  auto input_file_or =
-      mecari::filesystem::NewReadableFileAsStatusOr(input_path);
+  auto input_file_or = mecari::filesystem::NewReadableFile(input_path);
   QCHECK_OK(input_file_or.status());
   std::string line;
-  while ((*input_file_or)->ReadLine(&line)) {
+  while (true) {
+    const auto has_line = (*input_file_or)->ReadLine(line);
+    QCHECK_OK(has_line.status());
+    if (!*has_line) break;
     // Take the first tab-separated column (surface word).
     const absl::string_view surface = *absl::StrSplit(line, '\t').begin();
     if (surface.empty()) continue;
     channel.writer()->Write(std::string(surface));
   }
-  QCHECK_OK((*input_file_or)->status());
   channel.writer()->Close();
   bundle.JoinAll();
 
