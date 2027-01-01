@@ -327,27 +327,6 @@ TEST(FilesystemTest, RejectsEmbeddedNulAndAllowsEmptySpan) {
   EXPECT_TRUE(out.empty());
 }
 
-TEST(FilesystemTest, LegacyCompatibilityShims) {
-  const std::string path = absl::StrCat(::testing::TempDir(), "/legacy.txt");
-  ABSL_ASSERT_OK_AND_ASSIGN(auto output,
-                            filesystem::NewWritableFileAsStatusOr(path));
-  EXPECT_TRUE(output->WriteString("first\nsecond\n"));
-  ABSL_EXPECT_OK(output->status());
-  ABSL_EXPECT_OK(output->Close());
-  EXPECT_FALSE(output->WriteString("after_close"));
-  EXPECT_EQ(output->status().code(), absl::StatusCode::kFailedPrecondition);
-
-  ABSL_ASSERT_OK_AND_ASSIGN(auto input,
-                            filesystem::NewReadableFileAsStatusOr(path));
-  std::string line;
-  EXPECT_TRUE(input->ReadLine(&line));
-  EXPECT_EQ(line, "first");
-  EXPECT_TRUE(input->ReadLine(&line));
-  EXPECT_EQ(line, "second");
-  EXPECT_FALSE(input->ReadLine(&line));
-  ABSL_EXPECT_OK(input->status());
-}
-
 #ifdef __linux__
 TEST(FilesystemTest, WriteAndCloseReturnErrorsOnDevFull) {
   auto small_or = filesystem::NewWritableFile("/dev/full", /*is_binary=*/true);

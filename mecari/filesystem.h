@@ -55,21 +55,6 @@ class ReadableFile {
   // Seeks to an absolute byte offset from the start of the file. Returns false
   // if seeking is unsupported or fails.
   virtual bool Seek(std::size_t offset) { return false; }
-
-  // Temporary compatibility shims; remove once tenji migrates.
-  absl::Status status() const { return legacy_status_; }
-  bool ReadLine(std::string* line) {
-    if (!legacy_status_.ok()) return false;
-    const absl::StatusOr<bool> has_line = ReadLine(*line);
-    if (!has_line.ok()) {
-      legacy_status_ = has_line.status();
-      return false;
-    }
-    return *has_line;
-  }
-
- private:
-  absl::Status legacy_status_;
 };
 
 class WritableFile {
@@ -88,17 +73,6 @@ class WritableFile {
   // Write* or Close return FailedPreconditionError. Destroying an unclosed
   // handle without a prior failed write may abort if flushing or closing fails.
   virtual absl::Status Close() = 0;
-
-  // Temporary compatibility shims; remove once tenji migrates.
-  absl::Status status() const { return legacy_status_; }
-  bool WriteString(absl::string_view text) {
-    if (!legacy_status_.ok()) return false;
-    legacy_status_ = Write(text);
-    return legacy_status_.ok();
-  }
-
- private:
-  absl::Status legacy_status_;
 };
 
 absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFile(
@@ -106,17 +80,6 @@ absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFile(
 
 absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFile(
     absl::string_view filename, bool is_binary = false);
-
-// Temporary compatibility shims; remove once tenji migrates.
-inline absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFileAsStatusOr(
-    absl::string_view filename, bool is_binary = false) {
-  return NewReadableFile(filename, is_binary);
-}
-
-inline absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFileAsStatusOr(
-    absl::string_view filename, bool is_binary = false) {
-  return NewWritableFile(filename, is_binary);
-}
 
 std::unique_ptr<ReadableFile> ReadableFileFromString(std::string contents);
 
