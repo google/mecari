@@ -162,6 +162,36 @@ TEST_F(JapaneseLatticePopulatorTest, IsValidNodeTest) {
   ABSL_ASSERT_OK(lattice.SetText("ょう"));
   populator.PopulateValidBoundaries();
   EXPECT_TRUE(populator.IsValidNode(Span::Build(0, 0, 2)));  // ょう
+
+  // ZWJ, symbol combining marks, and variation selectors forbid splits against
+  // non-whitespace, but never across whitespace.
+  ABSL_ASSERT_OK(lattice.SetText("\u200d\u3000裹"));
+  populator.PopulateValidBoundaries();
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(0, 0, 1)));  // ZWJ
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(1, 2, 3)));  // _裹
+
+  ABSL_ASSERT_OK(lattice.SetText("裹 \u200d裹"));
+  populator.PopulateValidBoundaries();
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(0, 0, 1)));   // 裹
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(2, 2, 4)));   // ZWJ+裹
+  EXPECT_FALSE(populator.IsValidNode(Span::Build(1, 2, 3)));  // _ZWJ
+
+  ABSL_ASSERT_OK(lattice.SetText("🚬 \u20e0"));
+  populator.PopulateValidBoundaries();
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(0, 0, 1)));  // 🚬
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(2, 2, 3)));  // U+20E0
+
+  ABSL_ASSERT_OK(lattice.SetText("🚬\u20e0"));
+  populator.PopulateValidBoundaries();
+  EXPECT_FALSE(populator.IsValidNode(Span::Build(0, 0, 1)));  // 🚬
+
+  ABSL_ASSERT_OK(lattice.SetText("❤ \ufe0f"));
+  populator.PopulateValidBoundaries();
+  EXPECT_TRUE(populator.IsValidNode(Span::Build(2, 2, 3)));  // U+FE0F
+
+  ABSL_ASSERT_OK(lattice.SetText("❤\ufe0f"));
+  populator.PopulateValidBoundaries();
+  EXPECT_FALSE(populator.IsValidNode(Span::Build(0, 0, 1)));  // ❤
 }
 
 TEST_F(JapaneseLatticePopulatorTest, Populate) {
@@ -611,6 +641,190 @@ TEST_F(JapaneseLatticePopulatorTest, MakeConnected_WhitespaceTest) {
             "AB あーびー 0 2\n"
             "B C びーしー 1 4\n"
             "C しー_1 2 4 UNK LSEQ\n");
+}
+
+TEST_F(JapaneseLatticePopulatorTest, MakeTraversableKeepsWhitespaceLeading) {
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const HamlexJapaneseLexicon lexicon,
+      BuildHamlexJapaneseLexicon(TextDictionary::default_instance()));
+
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A B"));
+    populator.PopulateValidBoundaries();
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A えー_1 0 1 UNK LSEQ\n"
+              "B びー_1 1 3 UNK LSEQ\n");
+  }
+
+  // Connects directly to an existing node that already owns the leading space.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A B"));
+    populator.PopulateValidBoundaries();
+    lattice.Insert(1, 2, 3)->set_pron("びー");
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A えー_1 0 1 UNK LSEQ\n"
+              "B びー 1 3\n");
+  }
+
+  // Leading whitespace at index 0 stays attached to the first node.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("  B"));
+    populator.PopulateValidBoundaries();
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(), "B びー_1 0 3 UNK LSEQ\n");
+  }
+
+  // Moves start back across a space when the pre-space boundary is reachable.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A B"));
+    populator.PopulateValidBoundaries();
+    lattice.Insert(0, 0, 1)->set_pron("えー");
+    lattice.Insert(0, 0, 2)->set_pron("えー");
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A えー 0 1\n"
+              "A  えー 0 2\n"
+              "B びー_1 1 3 UNK LSEQ\n");
+  }
+}
+
+TEST_F(JapaneseLatticePopulatorTest,
+       MakeTraversableDoesNotMoveStartToUnreachableSpace) {
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      const HamlexJapaneseLexicon lexicon,
+      BuildHamlexJapaneseLexicon(TextDictionary::default_instance()));
+
+  // Simulate a preceding node that already swallowed the space, leaving index 1
+  // valid but unreachable.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A B"));
+    populator.PopulateValidBoundaries();
+    lattice.Insert(0, 0, 2)->set_pron("えー");
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A  えー 0 2\n"
+              "B びー_1 2 3 UNK LSEQ\n");
+  }
+
+  // A node ending mid-run in consecutive spaces keeps the start at index 2.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A   B"));
+    populator.PopulateValidBoundaries();
+    lattice.Insert(0, 0, 2)->set_pron("えー");
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A  えー 0 2\n"
+              "B びー_1 2 5 UNK LSEQ\n");
+  }
+
+  // Stepping back across an invalid boundary (B|C) stops at reachable index 2
+  // instead of pulling back to unreachable index 1.
+  {
+    Lattice lattice;
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(lattice.SetText("A BC"));
+    populator.PopulateValidBoundaries();
+    lattice.Insert(0, 0, 2)->set_pron("えー");
+    lattice.Insert(0, 0, 3)->set_pron("えーびー");
+
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "A  えー 0 2\n"
+              "A B えーびー 0 3\n"
+              "BC びー_1 しー_1 2 4 UNK LSEQ\n");
+  }
+}
+
+TEST_F(JapaneseLatticePopulatorTest,
+       PopulateNodesAllowsJoinerAdjacentToWhitespace) {
+  TextDictionary dictionary;
+  Token& entry = *dictionary.add_entries();
+  entry.set_surface("東京");
+  entry.add_pron_parts()->set_pron("とうきょう");
+  ABSL_ASSERT_OK_AND_ASSIGN(const HamlexJapaneseLexicon lexicon,
+                            BuildHamlexJapaneseLexicon(dictionary));
+
+  // ZWJ before whitespace must not swallow the space or suppress the following
+  // dictionary match.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("\u200d\u3000東京"));
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(populator.PopulateNodes());
+    ABSL_ASSERT_OK(populator.PostProcess());
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "\u200d * 0 1 UNK\n"
+              "東京 とうきょう 1 4\n");
+  }
+
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("裹 \u200d裹"));
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(populator.PopulateNodes());
+    ABSL_ASSERT_OK(populator.PostProcess());
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "裹 * 0 1 UNK\n"
+              "\u200d裹 * 1 4 UNK\n");
+  }
+
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("裹\u200d  裹"));
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(populator.PopulateNodes());
+    ABSL_ASSERT_OK(populator.PostProcess());
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "裹\u200d * 0 2 UNK\n"
+              "裹 * 2 5 UNK\n");
+  }
+
+  // An emoji ZWJ sequence followed by a space stays intact.
+  {
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("👩\u200d💻 裹"));
+    JapaneseLatticePopulator<Lattice> populator(
+        JapaneseLatticePopulatorResources{&lexicon}, &lattice);
+    ABSL_ASSERT_OK(populator.PopulateNodes());
+    ABSL_ASSERT_OK(populator.PostProcess());
+    ABSL_ASSERT_OK(populator.MakeTraversable());
+    EXPECT_EQ(lattice.DebugString(),
+              "👩\u200d💻 * 0 3 UNK\n"
+              "裹 * 3 5 UNK\n");
+  }
 }
 
 TEST_F(JapaneseLatticePopulatorTest, FindUnknownNodeTest) {

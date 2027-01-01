@@ -206,6 +206,14 @@ MatchResult MatchUnknown(const Text& text, int from) {
 bool IsLatticeBoundaryAllowed(char32_t cp1, char32_t cp2, UScriptCode script1,
                               UScriptCode script2, std::int8_t cat1,
                               std::int8_t cat2) {
+  // Always allow boundaries adjacent to whitespace so joiners (e.g. ZWJ) and
+  // emoji continuation marks (symbol combining marks, variation selectors,
+  // modifiers, and tags) cannot glue a node across whitespace and break the
+  // lattice's leading-whitespace invariant.
+  if (mecari_util::IsWhitespace(cp1) || mecari_util::IsWhitespace(cp2)) {
+    return true;
+  }
+
   // If both have the same general category or both are letters,
   // we may not want to allow a boundary here.
   if (cat1 == cat2 || (((U_MASK(cat1) & U_GC_L_MASK) != 0) &&

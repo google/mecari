@@ -299,8 +299,16 @@ class JapaneseLatticePopulator {
       Span span = Span::Build(max_reachable_end, max_reachable_end,
                               max_reachable_end + 1);
 
-      // Expand the span to all the following whitespace;
+      // Expand the span to all the following whitespace.
       span.begin = lattice_->SkipWhitespaces(span.begin_ws);
+      if (span.begin == lattice_->size()) {
+        // SetText() only DCHECKs against trailing whitespace; reject it here
+        // so opt builds cannot compute span.end = size() + 1 and read past
+        // valid_boundaries_.
+        return absl::InvalidArgumentError(
+            "Failed to make the lattice traversable: input has trailing "
+            "whitespace");
+      }
       span.end = std::max(span.end, span.begin + 1);
 
       // Expand the span to the nearest valid and connected left boundary:
@@ -310,20 +318,22 @@ class JapaneseLatticePopulator {
         --span.begin_ws;
       }
 
-      // Include leading whitespace:
+      // Include leading whitespace only if the earlier boundary is still valid
+      // and reachable (a preceding node may already cover the whitespace).
       span.begin = lattice_->SkipWhitespaces(span.begin_ws);
       if (span.begin_ws != 0) {
-        span.begin_ws = lattice_->FindLastPrecedingSpace(span.begin_ws);
+        const int before_space =
+            lattice_->FindLastPrecedingSpace(span.begin_ws);
+        if (valid_boundaries_[before_space] && reachable_end[before_space]) {
+          span.begin_ws = before_space;
+        }
       }
       span.end = std::max(span.end, span.begin + 1);
 
-      // Expand the span to the nearest valid right boundary:
+      // Expand the span to the nearest valid right boundary. Do not expand
+      // past trailing whitespace: lattice nodes keep whitespace leading.
       while (span.end < lattice_->size() && !valid_boundaries_[span.end]) {
         ++span.end;
-      }
-      // Expand beyond trailing whitespace:
-      if (span.end != lattice_->size()) {
-        span.end = lattice_->SkipWhitespaces(span.end);
       }
 
       if (!IsValidNode(span)) {
