@@ -29,8 +29,8 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "gloop/util/gtl/flat_set.h"
 #include "mecari/foreign_script/romaji_to_hiragana_pron.h"
+#include "mecari/japanese_moras.h"
 #include "mecari/japanese_util.h"
 #include "mecari/pron_converter/pron_aligner.h"
 #include "mecari/pron_converter/pron_aligner_data.h"
@@ -40,25 +40,37 @@
 
 namespace mecari::japanese_pron_converter {
 namespace {
+using ::mecari::japanese_util::GetHiraganaVowelType;
+using ::mecari::japanese_util::VowelType;
 using ::subako_nlp::DecodeUtf8;
 using ::subako_nlp::FirstUtf8CodePointLen;
+using ::subako_nlp::UnsafeLastUtf8CodePoint;
 
-// The code in this file classifies mora + vowel into 5 groups:
-//
-// Group 0: Any of あかさたなはまやらわがざだばぱぁゃゎ followed by あ.
-// Group 1: Any of いきしちにひみりぎじぢびぴぃ followed by い.
-// Group 2: Any of うくすつぬふむゆるゔぐずづぶぷぅゅ followed by う.
-// Group 3: Any of えけせてねへめれげぜでべぺぇ followed by い or え.
-// Group 4: Any of おこそとのほもよろをごぞどぼぽぉょ followed by う or お.
-//
-// Only groups 2 and 4 are allowed for Tenji elongation.
-// Moreover, in group 4, only the う suffix is allowed.
-constexpr auto kTenjiLongVowelTypes = gtl::fixed_flat_set_of<int>({2, 4});
+// Returns whether a standalone hiragana vowel `cp` elongates the preceding
+// mora's vowel under `mode`. Only `う` after `う`/`お` rows is elongated in
+// Tenji mode.
+bool ShouldElongateVowel(VowelType prev_vowel, char32_t cp,
+                         ToPronConversionOptions::Mode mode) {
+  const bool for_tenji = mode == ToPronConversionOptions::kForTenji;
+  switch (prev_vowel) {
+    case VowelType::kA:
+      return !for_tenji && cp == U'あ';
+    case VowelType::kI:
+      return !for_tenji && cp == U'い';
+    case VowelType::kU:
+      return cp == U'う';
+    case VowelType::kE:
+      return !for_tenji && (cp == U'い' || cp == U'え');
+    case VowelType::kO:
+      return cp == U'う' || (!for_tenji && cp == U'お');
+    case VowelType::kNone:
+      return false;
+  }
+  return false;
+}
 
-}  // namespace
-
-std::string ToPron(absl::string_view reading,
-                   const ToPronConversionOptions& options) {
+std::string NormalizeKana(absl::string_view reading,
+                          ToPronConversionOptions::Mode mode) {
   std::string output = japanese_util::ToHiragana(reading);
   absl::StrReplaceAll(
       {
@@ -71,7 +83,7 @@ std::string ToPron(absl::string_view reading,
           {"ヹ", "え"},
       },
       &output);
-  switch (options.mode) {
+  switch (mode) {
     case ToPronConversionOptions::kForHyojungoTts:
       absl::StrReplaceAll(
           {
@@ -91,28 +103,46 @@ std::string ToPron(absl::string_view reading,
           &output);
       break;
   }
-  static const LazyRE2 kLongVowelRe[] = {
-      {"([あかさたなはまやらわがざだばぱぁゃゎ])あ"},
-      {"([いきしちにひみりぎじぢびぴぃ])い"},
-      {"([うくすつぬふむゆるゔぐずづぶぷぅゅ])う"},
-      {"([えけせてねへめれげぜでべぺぇ])[いえ]"},
-      {"([おこそとのほもよろをごぞどぼぽぉょ])[うお]"}};
-  for (int j = 0; j < 5; ++j) {
-    if (options.mode == ToPronConversionOptions::kForTenji &&
-        !kTenjiLongVowelTypes.contains(j)) {
-      continue;
-    }
-    static const LazyRE2 kLongVowelReType4ForTenji = {
-        "([おこそとのほもよろをごぞどぼぽぉょ])う"};
-    RE2::GlobalReplace(
-        &output,
-        j == 4 && options.mode == ToPronConversionOptions::kForTenji
-            ? *kLongVowelReType4ForTenji
-            : *kLongVowelRe[j],
-        "\\1ー");
-  }
-
   return output;
+}
+
+std::string ElongateNormalizedKana(absl::string_view output,
+                                   ToPronConversionOptions::Mode mode) {
+  // Walk moras so a vowel combined with a trailing small kana (such as うぃ,
+  // うぇ, or いぇ) is never turned into ー, and consecutive vowels do not
+  // chain into ー ー (e.g. けいい -> けーい, not けーー).
+  std::string elongated;
+  elongated.reserve(output.size());
+  VowelType prev_vowel = VowelType::kNone;
+  for (MoraIterator it(output,
+                       MoraIterator::kYieldNonMoraAsIndividualCodePoints);
+       !it.AtEnd(); ++it) {
+    const absl::string_view mora = *it;
+    std::size_t first_len = 0;
+    const char32_t first_cp = DecodeUtf8(mora, &first_len);
+    MoraIterator next_it = it;
+    ++next_it;
+    const bool followed_by_choonpu = !next_it.AtEnd() && *next_it == "ー";
+    if (first_len == mora.size() && !followed_by_choonpu &&
+        ShouldElongateVowel(prev_vowel, first_cp, mode)) {
+      elongated.append("ー");
+      prev_vowel = VowelType::kNone;
+    } else {
+      elongated.append(mora.data(), mora.size());
+      const char32_t last_cp =
+          first_len == mora.size() ? first_cp : UnsafeLastUtf8CodePoint(mora);
+      prev_vowel = GetHiraganaVowelType(last_cp);
+    }
+  }
+  return elongated;
+}
+
+}  // namespace
+
+std::string ToPron(absl::string_view reading,
+                   const ToPronConversionOptions& options) {
+  return ElongateNormalizedKana(NormalizeKana(reading, options.mode),
+                                options.mode);
 }
 
 namespace {
@@ -155,12 +185,16 @@ std::string ToPronInternal(
   auto alignments = aligner.alignment();
 
   std::vector<bool> keep_as_is;
-  RewriteAlignmentWithExceptions(&alignments, &keep_as_is);
+  RewriteAlignmentWithExceptions(
+      &alignments, &keep_as_is,
+      options.mode == ToPronConversionOptions::kForTenji
+          ? PronExceptionMode::kForTenji
+          : PronExceptionMode::kForHyojungoTts);
 
   auto maybe_rewrite = [&](int i, int type, absl::string_view prev,
                            std::string* reading) {
-    if (options.mode == ToPronConversionOptions::kForTenji &&
-        !kTenjiLongVowelTypes.contains(type)) {
+    if (options.mode == ToPronConversionOptions::kForTenji && type != 2 &&
+        type != 4) {
       return false;
     }
     bool modified = false;
@@ -187,34 +221,61 @@ std::string ToPronInternal(
     return modified;
   };
 
-  std::string output, prev;
+  constexpr absl::string_view kChoonpu = "ー";
+  std::string output, prev, prev_elongated_vowel;
   for (int i = 0; i < alignments.size(); ++i) {
     std::string reading = std::string(alignments[i].second);
-    // Keeps the original reading when the surface isn't Kanji or ASCII.
-    static LazyRE2 kAllowRe = {"^(\\p{Han}+|[a-zA-Z])$"};
+    std::string newly_elongated_vowel;
+    // Keeps the original reading when the surface isn't a single Kanji, 々, or
+    // ASCII character, so unaligned multi-kanji fallback spans are never
+    // elongated across kanji boundaries (while still normalizing yotsugana and
+    // archaic kana).
+    static const LazyRE2 kAllowRe = {"^(\\p{Han}|々|[a-zA-Z])$"};
+    static const LazyRE2 kMultiKanjiRe = {"^[\\p{Han}々]{2,}$"};
     if (keep_as_is[i]) {
       // Skip to rewrite this token.
+    } else if (RE2::FullMatch(alignments[i].first, *kMultiKanjiRe)) {
+      reading = NormalizeKana(reading, options.mode);
     } else if (!RE2::PartialMatch(alignments[i].first, *kAllowRe)) {
-      if (reading == "ー" &&
+      if (reading == kChoonpu &&
           RE2::PartialMatch(alignments[i].first, *kVowelRe)) {
         reading = japanese_util::ToHiragana(alignments[i].first);
       }
     } else {
-      if (i > 0 && absl::StartsWith(reading, "ー")) {
+      if (i > 0 && absl::StartsWith(reading, kChoonpu)) {
         for (int type = 0; type < 5; ++type)
           if (maybe_rewrite(i, type, prev, &reading)) break;
       }
-      reading = ToPron(reading, options);
+      const std::string before_elong = NormalizeKana(reading, options.mode);
+      reading = ElongateNormalizedKana(before_elong, options.mode);
+      if (absl::EndsWith(reading, kChoonpu) &&
+          !absl::EndsWith(before_elong, kChoonpu) &&
+          before_elong.size() >= kChoonpu.size()) {
+        newly_elongated_vowel =
+            before_elong.substr(before_elong.size() - kChoonpu.size());
+      }
+    }
+    if (!reading.empty() && absl::StartsWith(reading, kChoonpu) &&
+        !prev_elongated_vowel.empty() && absl::EndsWith(output, kChoonpu)) {
+      // Avoid creating ーー across an alignment boundary when the next span
+      // starts with a literal ー (e.g. 八重山 ええーま).
+      output.replace(output.size() - kChoonpu.size(), kChoonpu.size(),
+                     prev_elongated_vowel);
     }
     absl::StrAppend(&output, reading);
-    prev = reading;
+    if (!reading.empty()) {
+      prev = reading;
+      prev_elongated_vowel = std::move(newly_elongated_vowel);
+    }
   }
 
   // If surface is in Hiragana, do not make automatic conversion except
   // for the last characters. e.g., 食べよう -> たべよー
   static LazyRE2 kSuffixHiraganaRe = {".+([\\p{Hiragana}ー]{2,2})$"};
+  const bool tail_locked = !keep_as_is.empty() && keep_as_is.back();
   absl::string_view suffix_hiragana1, suffix_hiragana2;
-  if (RE2::PartialMatch(surface, *kSuffixHiraganaRe, &suffix_hiragana1) &&
+  if (!tail_locked &&
+      RE2::PartialMatch(surface, *kSuffixHiraganaRe, &suffix_hiragana1) &&
       RE2::PartialMatch(output, *kSuffixHiraganaRe, &suffix_hiragana2) &&
       suffix_hiragana1 == suffix_hiragana2) {
     const auto suffix = ToPron(suffix_hiragana1, options);
@@ -288,7 +349,8 @@ std::string ToPron(
   absl::string_view pron = output;
   for (const auto& v : nonhiragana) {
     if (v.empty()) {
-      const size_t mblen = FirstUtf8CodePointLen(pron);
+      if (pron.empty()) continue;
+      DecodeUtf8(pron, &mblen);
       result.append(pron.data(), mblen);
       pron.remove_prefix(mblen);
     } else {

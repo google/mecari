@@ -84,7 +84,9 @@ void PreserveArchaicWiWe(
   }
   japanese_pron_aligner::PronAlignment alignment =
       japanese_pron_aligner::GetPronAlignment(surface, pron, pron_aligner_data);
-  japanese_pron_converter::RewriteAlignmentWithExceptions(&alignment);
+  japanese_pron_converter::RewriteAlignmentWithExceptions(
+      &alignment, /*keep_as_is=*/nullptr,
+      japanese_pron_converter::PronExceptionMode::kForTenji);
   std::string result;
   for (const auto& [part_surface, part_pron] : alignment) {
     if ((part_surface == "ゐ" || part_surface == "ヰ") && part_pron == "い") {

@@ -42,6 +42,16 @@ static const uint32_t kRobustAlignmentCostBase =
 // {東,とう},{京,きょう} = GetPronAlignment("東京", "とうきょう")
 // {東,とう},{京,きょー} = GetPronAlignment("東京", "とうきょー")
 //
+// When `pron_aligner_data` includes unwritten-の boundary costs (keys `""/"の"`
+// and `""/""`), an unwritten genitive の between adjacent kanji is folded onto
+// the left kanji so every returned span keeps a non-empty surface and the
+// following kanji does not elongate `のう`/`のお` to `のー`:
+// {山,やまの},{内,うち} = GetPronAlignment("山内", "やまのうち")
+//
+// Contiguous kanji + `々` pairs whose combined reading splits evenly into
+// identical or rendaku-voiced halves are re-split evenly:
+// {猩,しょう},{々,じょう} = GetPronAlignment("猩々", "しょうじょう")
+//
 // We can identify the invalid pron assignment by finding the sub
 // character whose pron starts with ー
 // Example:
