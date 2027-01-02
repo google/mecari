@@ -394,7 +394,7 @@ exception_rule {
 
 exception_rule {
   suf: "方"
-  num_text { eq: "一" pron { num: "いっ" suf: "ぽー" } }
+  num_text { eq: "一" pron { num: "いっ" suf: "ぽー" suf_reading: "ぽう" } }
 }
 
 exception_rule {

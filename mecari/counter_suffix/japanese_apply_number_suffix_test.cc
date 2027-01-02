@@ -682,5 +682,119 @@ TEST_F(JapaneseApplyNumberSuffixTest, TenjiMyriadPowersChouAndKei) {
   }
 }
 
+TEST_F(JapaneseApplyNumberSuffixTest, PronReplacementsReadingByPronType) {
+  counter_suffix::fbsproto::SuffixWordVerbalizerRules rules =
+      ParseTextProtoOrDie(R"pb(
+        exception_rule {
+          suf: "方"
+          num_text {
+            eq: "一"
+            pron { num: "いっ" suf: "ぽー" suf_reading: "ぽう" }
+          }
+          num_text {
+            eq: "二"
+            pron { num: "に" suf: "ぽー" }
+          }
+        }
+        exception_rule {
+          suf: "番"
+          num {
+            eq: 0
+            pron { num: "れー" num_reading: "れい" }
+          }
+        }
+      )pb");
+
+  auto check_ippou = [&](PronType pron_type, absl::string_view base_suf,
+                         absl::string_view expected_suf) {
+    fbb_.Clear();
+    SuffixWordMapBuilder map_builder{pron_type};
+    map_builder.Add("方", base_suf, "", "", "");
+    const SuffixWordVerbalizer verbalizer(
+        BuildData(map_builder, rules, pron_type));
+    ABSL_ASSERT_OK(verbalizer.status());
+
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("一方"));
+    InsertNode(&lattice, 0, 1, "いち", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, base_suf);
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, pron_type, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "一 いち 0 1 INTEGER\n"
+              "一 いっ 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+              "方 " +
+                  std::string(base_suf) +
+                  " 1 2 <- 一 いち\n"
+                  "方 " +
+                  std::string(expected_suf) +
+                  " 1 2 COUNTER_SANDHI_SUF <- 一 いっ\n");
+  };
+  check_ippou(PronType::kProns, "ほー", "ぽー");
+  check_ippou(PronType::kReadings, "ほう", "ぽう");
+  check_ippou(PronType::kTenji, "ほー", "ぽー");
+
+  // Omitted suf_reading falls back to suf on kReadings.
+  {
+    fbb_.Clear();
+    SuffixWordMapBuilder map_builder{PronType::kReadings};
+    map_builder.Add("方", "ほう", "", "", "");
+    const SuffixWordVerbalizer verbalizer(
+        BuildData(map_builder, rules, PronType::kReadings));
+    ABSL_ASSERT_OK(verbalizer.status());
+
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("二方"));
+    InsertNode(&lattice, 0, 1, "に", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "ほう");
+    ABSL_ASSERT_OK(
+        ApplyNumberSuffix(verbalizer, PronType::kReadings, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "二 に 0 1 INTEGER\n"
+              "方 ほう 1 2\n"
+              "方 ぽー 1 2 COUNTER_SANDHI_SUF\n");
+  }
+
+  // num_reading uses orthographic reading on kReadings and
+  // ConvertToTenjiReading on kTenji (keeping えい rather than えー).
+  auto check_reiban = [&](PronType pron_type, absl::string_view expected_num) {
+    fbb_.Clear();
+    SuffixWordMapBuilder map_builder{pron_type};
+    map_builder.Add("番", "ばん", "", "", "");
+    const SuffixWordVerbalizer verbalizer(
+        BuildData(map_builder, rules, pron_type));
+    ABSL_ASSERT_OK(verbalizer.status());
+
+    Lattice lattice;
+    ABSL_ASSERT_OK(lattice.SetText("0番"));
+    InsertNode(&lattice, 0, 1, "ぜろ", JapaneseSemioticType::INTEGER);
+    InsertNode(&lattice, 1, 2, "ばん");
+    ABSL_ASSERT_OK(ApplyNumberSuffix(verbalizer, pron_type, &lattice));
+    EXPECT_EQ(lattice.DebugString(),
+              "0 ぜろ 0 1 INTEGER\n"
+              "0 " +
+                  std::string(expected_num) +
+                  " 0 1 COUNTER_SANDHI_NUM INTEGER\n"
+                  "番 ばん 1 2\n");
+  };
+  check_reiban(PronType::kProns, "れー");
+  check_reiban(PronType::kReadings, "れい");
+  check_reiban(PronType::kTenji, "れい");
+}
+
+TEST_F(JapaneseApplyNumberSuffixTest, PronReplacementsReadingRequiresPron) {
+  counter_suffix::fbsproto::SuffixWordVerbalizerRules rules =
+      ParseTextProtoOrDie(R"pb(
+        exception_rule {
+          suf: "方"
+          num_text {
+            eq: "一"
+            pron { suf_reading: "ぽう" }
+          }
+        }
+      )pb");
+  EXPECT_FALSE(
+      counter_suffix::ToFlatBuffer(&fbb_, rules, PronType::kReadings).ok());
+}
+
 }  // namespace
 }  // namespace mecari

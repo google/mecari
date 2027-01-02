@@ -56,6 +56,8 @@ enum GeneralCategory:ubyte {
   KAI_FLOOR = 12,
 }
 
+// `num_reading` and `suf_reading` in the proto are resolved into `num` and
+// `suf` during FlatBuffer conversion and are not stored here.
 table PronReplacements {
   num:string;
   suf:string;

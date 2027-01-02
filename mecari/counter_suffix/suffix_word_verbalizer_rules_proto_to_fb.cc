@@ -54,15 +54,39 @@ class Converter {
       : fbb_(*fbb), pron_type_(pron_type) {}
 
  private:
-  Offset<NumTextMatcher> From(const fbsproto::NumTextMatcher& proto) {
+  absl::StatusOr<Offset<String>> ResolvePron(absl::string_view pron,
+                                             absl::string_view reading) {
+    if (pron.empty() && !reading.empty()) {
+      return absl::InvalidArgumentError(
+          "PronReplacements reading requires non-empty pron");
+    }
+    switch (pron_type_) {
+      case PronType::kProns:
+        return From(pron);
+      case PronType::kReadings:
+        return From(reading.empty() ? pron : reading);
+      case PronType::kTenji: {
+        if (reading.empty()) return From(pron);
+        ABSL_ASSIGN_OR_RETURN(std::string tenji_reading,
+                              ConvertToTenjiReading(reading, pron));
+        return From(tenji_reading);
+      }
+    }
+    return absl::InvalidArgumentError(
+        absl::StrCat("Unsupported PronType: ", static_cast<int>(pron_type_)));
+  }
+
+  absl::StatusOr<Offset<NumTextMatcher>> From(
+      const fbsproto::NumTextMatcher& proto) {
     const auto eq = SortedFrom(proto.eq());
-    const auto pron = From(proto.pron());
+    ABSL_ASSIGN_OR_RETURN(const auto pron, From(proto.pron()));
     return CreateNumTextMatcher(fbb_, eq, pron);
   }
 
-  Offset<LastDigitMatcher> From(const fbsproto::LastDigitMatcher& proto) {
+  absl::StatusOr<Offset<LastDigitMatcher>> From(
+      const fbsproto::LastDigitMatcher& proto) {
     const auto eq = ToUint8(proto.eq());
-    const auto pron = From(proto.pron());
+    ABSL_ASSIGN_OR_RETURN(const auto pron, From(proto.pron()));
     return CreateLastDigitMatcher(fbb_, eq, pron);
   }
 
@@ -83,21 +107,27 @@ class Converter {
     return absl::OkStatus();
   }
 
-  Offset<NumberMatcher> From(const fbsproto::NumberMatcher& proto) {
+  absl::StatusOr<Offset<NumberMatcher>> From(
+      const fbsproto::NumberMatcher& proto) {
     const auto code_point_before = From(proto.code_point_before());
     const auto eq = ToUint8(proto.eq());
-    const auto pron = From(proto.pron());
+    ABSL_ASSIGN_OR_RETURN(const auto pron, From(proto.pron()));
     return CreateNumberMatcher(fbb_, code_point_before, eq, pron);
   }
 
-  Offset<PronReplacements> From(const fbsproto::PronReplacements& proto) {
-    const auto num = From(proto.num());
-    const auto suf = From(proto.suf());
+  absl::StatusOr<Offset<PronReplacements>> From(
+      const fbsproto::PronReplacements& proto) {
+    ABSL_ASSIGN_OR_RETURN(const auto num,
+                          ResolvePron(proto.num(), proto.num_reading()));
+    ABSL_ASSIGN_OR_RETURN(const auto suf,
+                          ResolvePron(proto.suf(), proto.suf_reading()));
     return CreatePronReplacements(fbb_, num, suf, proto.preserve());
   }
 
-  Offset<DefaultMatcher> From(const fbsproto::DefaultMatcher& proto) {
-    return CreateDefaultMatcher(fbb_, From(proto.pron()));
+  absl::StatusOr<Offset<DefaultMatcher>> From(
+      const fbsproto::DefaultMatcher& proto) {
+    ABSL_ASSIGN_OR_RETURN(const auto pron, From(proto.pron()));
+    return CreateDefaultMatcher(fbb_, pron);
   }
 
   Offset<NumPronSuffixMatcher> From(
@@ -127,16 +157,35 @@ class Converter {
     return fbb_.CreateVector<ReturnElementType>(elements);
   }
 
-  Offset<ExceptionRuleValue> From(
+  template <typename T>
+  auto FromWithStatus(const google::protobuf::RepeatedPtrField<T>& proto) {
+    using ReturnElementType = typename decltype(From(proto[0]))::value_type;
+    using Result = absl::StatusOr<Offset<Vector<ReturnElementType>>>;
+    if (proto.empty()) return Result{Offset<Vector<ReturnElementType>>{}};
+    std::vector<ReturnElementType> elements;
+    elements.reserve(proto.size());
+    for (const auto& x : proto) {
+      const auto elem = From(x);
+      if (!elem.ok()) return Result(elem.status());
+      elements.push_back(*elem);
+    }
+    return Result{fbb_.CreateVector<ReturnElementType>(elements)};
+  }
+
+  absl::StatusOr<Offset<ExceptionRuleValue>> From(
       const fbsproto::SuffixWordVerbalizerRules::ExceptionRule& proto) {
     CHECK_OK(ValidateNumberMatchers(proto.num()))
         << google::protobuf::Utf8Format(proto);
     const auto code_point_before_ne = SortedFrom(proto.code_point_before_ne());
-    const auto num = From(proto.num());
-    const auto last_digit = From(proto.last_digit());
-    const auto num_text = From(proto.num_text());
-    const Offset<DefaultMatcher> otherwise =
-        proto.has_otherwise() ? From(proto.otherwise()) : 0;
+    ABSL_ASSIGN_OR_RETURN(const auto num, FromWithStatus(proto.num()));
+    ABSL_ASSIGN_OR_RETURN(const auto last_digit,
+                          FromWithStatus(proto.last_digit()));
+    ABSL_ASSIGN_OR_RETURN(const auto num_text,
+                          FromWithStatus(proto.num_text()));
+    Offset<DefaultMatcher> otherwise = 0;
+    if (proto.has_otherwise()) {
+      ABSL_ASSIGN_OR_RETURN(otherwise, From(proto.otherwise()));
+    }
     return CreateExceptionRuleValue(fbb_, code_point_before_ne, num, last_digit,
                                     num_text, otherwise);
   }
@@ -303,7 +352,8 @@ class Converter {
  public:
   absl::StatusOr<Offset<SuffixWordVerbalizerRules>> From(
       const fbsproto::SuffixWordVerbalizerRules& proto) {
-    const auto fb_exception_rules_values = From(proto.exception_rule());
+    ABSL_ASSIGN_OR_RETURN(const auto fb_exception_rules_values,
+                          FromWithStatus(proto.exception_rule()));
     ABSL_ASSIGN_OR_RETURN(const auto fb_exception_rules_map,
                           BuildExceptionRulesMapping(proto.exception_rule()));
 

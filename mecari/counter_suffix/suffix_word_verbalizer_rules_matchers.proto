@@ -33,6 +33,11 @@ message PronReplacements {
 
   // If true, do not modify the prons and abort matching.
   bool preserve = 3;
+
+  // Optional non-longvowelized readings resolved into `num` / `suf` during
+  // FlatBuffer conversion; not stored in the FlatBuffer.
+  string num_reading = 4;
+  string suf_reading = 5;
 }
 
 // Matches full numeric values.
