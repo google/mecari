@@ -20,17 +20,20 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "gloop/util/status/status.h"
 #include "google/protobuf/message.h"
 
 namespace mecari {
 namespace filesystem {
+
+// On Windows, file and directory operations interpret paths as UTF-8 and return
+// InvalidArgumentError for invalid UTF-8.
 
 class ReadableFile {
  public:
@@ -49,11 +52,13 @@ class ReadableFile {
   virtual absl::StatusOr<std::size_t> Read(std::uint8_t* buf,
                                            std::size_t max_bytes) = 0;
 
-  // Returns the total byte size of the file if seekable and known.
+  // Returns the total byte size of the file if seekable and known. On Windows,
+  // this is the raw on-disk byte size (including '\r' in text-mode files).
   virtual std::optional<std::size_t> Size() { return std::nullopt; }
 
   // Seeks to an absolute byte offset from the start of the file. Returns false
-  // if seeking is unsupported or fails.
+  // if seeking is unsupported or fails. On Windows, non-zero offsets are only
+  // well-defined for files opened in binary mode.
   virtual bool Seek(std::size_t offset) { return false; }
 };
 
@@ -75,6 +80,9 @@ class WritableFile {
   virtual absl::Status Close() = 0;
 };
 
+// On Windows, opening "/dev/stdin" or "/dev/stdout" with `is_binary = true`
+// switches the process-global CRT stream mode to binary while any such handle
+// remains open (bytes already buffered in stdin are not re-translated).
 absl::StatusOr<std::unique_ptr<ReadableFile>> NewReadableFile(
     absl::string_view filename, bool is_binary = false);
 
@@ -83,7 +91,8 @@ absl::StatusOr<std::unique_ptr<WritableFile>> NewWritableFile(
 
 std::unique_ptr<ReadableFile> ReadableFileFromString(std::string contents);
 
-// If the path begins with a `~/`, expand it to the user's home directory.
+// If the path begins with `~/` (or `~\` on Windows), expand it to the user's
+// home directory. The resolved home directory is cached for the process.
 absl::StatusOr<std::string> ExpandUserHome(absl::string_view path);
 
 // Returns list of files matching the glob `pattern`.
@@ -149,10 +158,14 @@ absl::StatusOr<T> GetBinaryProto(absl::string_view path) {
 //   leading "/".
 // * If there is no "/" in the path, the result is the empty prefix of the
 //   input string.
+// On Windows, "\" is also treated as a separator, and drive, device-namespace,
+// and UNC root prefixes (such as "C:", "C:\", "\\?\C:\", and "\\server\share\")
+// stay in the returned directory.
 absl::string_view Dirname(absl::string_view path);
 
-// Returns the part of the path after the final "/".  If there is no
-// "/" in the path, the result is the same as the input.
+// Returns the part of the path after the final "/" (or "\" and any Windows root
+// prefix on Windows).  If there is no separator (or Windows root prefix) in the
+// path, the result is the same as the input.
 // Note that this function's behavior differs from the Unix basename
 // command if path ends with "/". For such paths, this function returns the
 // empty string.
@@ -176,6 +189,20 @@ absl::StatusOr<bool> Exists(absl::string_view path);
 // Delete the given path.  This works for both files and directories, but
 // directories must be empty first.
 absl::Status Delete(absl::string_view path);
+
+namespace internal {
+
+// Exposed for testing and shared across filesystem backends.
+std::pair<absl::string_view, absl::string_view> SplitPath(
+    absl::string_view path, bool windows_style);
+
+bool HasUserHomePrefix(absl::string_view path, bool windows_style);
+
+absl::StatusOr<std::string> ExpandUserHomeWith(absl::string_view path,
+                                               absl::string_view home,
+                                               bool windows_style);
+
+}  // namespace internal
 
 }  // namespace filesystem
 }  // namespace mecari

@@ -910,18 +910,28 @@ cc_library(
 
 cc_library(
     name = "filesystem",
-    srcs = ["filesystem.cc"],
+    srcs = [
+        "filesystem.cc",
+    ] + select({
+        "@platforms//os:windows": [
+            "filesystem_oss.cc",
+            "filesystem_platform.h",
+            "filesystem_platform_win.cc",
+        ],
+        "//conditions:default": [
+            "filesystem_oss.cc",
+            "filesystem_platform.h",
+            "filesystem_platform_posix.cc",
+        ],
+    }),
     hdrs = ["filesystem.h"],
     deps = [
-        "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_builder",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
-        "@gloop//gloop/util/gtl:unique_array",
-        "@gloop//gloop/util/status",
         "@protobuf",
         "@subako_nlp//subako_nlp/textproto:textproto_parse",
     ],
